@@ -1,4 +1,5 @@
 sources:
+  # ==================== Global Official & Community ====================
   - id: openai-blog
     name: OpenAI Blog
     type: rss
@@ -39,6 +40,85 @@ sources:
     category: community
     region: global
     weight: 8
+    fetch_full_text: true
+    interval_minutes: 60
+    enabled: true
+
+  # ==================== Domestic Official AI Vendors ====================
+  - id: deepseek-official
+    name: DeepSeek
+    type: rss
+    url: https://wechat2rss.bestblogs.dev/feed/1709da4f538d4ce4fb6d7a8ba1a5a1c297919601.xml
+    category: official
+    region: cn
+    weight: 10
+    fetch_full_text: false
+    interval_minutes: 30
+    enabled: true
+
+  - id: qwen-official
+    name: 通义实验室 (Qwen)
+    type: rss
+    url: https://wechat2rss.bestblogs.dev/feed/4ebee6222ae08705b8aabc9116f0defbcb6b17c6.xml
+    category: official
+    region: cn
+    weight: 10
+    fetch_full_text: false
+    interval_minutes: 30
+    enabled: true
+
+  - id: bytedance-seed
+    name: 字节跳动 Seed
+    type: rss
+    url: https://wechat2rss.bestblogs.dev/feed/6efd40bb335d2037f365d284cb5e00f0843e737e.xml
+    category: official
+    region: cn
+    weight: 10
+    fetch_full_text: false
+    interval_minutes: 30
+    enabled: true
+
+  - id: zhipu-ai
+    name: 智谱 AI (GLM)
+    type: rss
+    url: https://wechat2rss.bestblogs.dev/feed/433d2134dca54d80804daf32e8be546155be3300.xml
+    category: official
+    region: cn
+    weight: 10
+    fetch_full_text: false
+    interval_minutes: 30
+    enabled: true
+
+  - id: kimi-moonshot
+    name: 月之暗面 Kimi
+    type: rss
+    url: https://wechat2rss.bestblogs.dev/feed/c5c43d4bc17bae656763859ed0903bb6314ec6fe.xml
+    category: official
+    region: cn
+    weight: 10
+    fetch_full_text: false
+    interval_minutes: 30
+    enabled: true
+
+  - id: tencent-hunyuan
+    name: 腾讯混元
+    type: rss
+    url: https://wechat2rss.bestblogs.dev/feed/306ce19a1ca590c9c2df781789e828d1acfa1356.xml
+    category: official
+    region: cn
+    weight: 9
+    fetch_full_text: false
+    interval_minutes: 30
+    enabled: true
+
+  # ==================== Domestic AI Media ====================
+  - id: qbitai
+    name: 量子位
+    type: rss
+    url: https://www.qbitai.com/feed
+    category: media
+    region: cn
+    weight: 7
     fetch_full_text: true
     interval_minutes: 60
     enabled: true

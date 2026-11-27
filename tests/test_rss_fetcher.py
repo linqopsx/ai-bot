@@ -190,3 +190,32 @@ def test_invalid_feed_is_reported_to_the_caller(
     mock_http(monkeypatch, lambda _: httpx.Response(200, text="<html><body>Error</body></html>"))
     with pytest.raises(ValueError, match="Invalid RSS/Atom feed for sample"):
         rss.RSSFetcher(Settings(_env_file=None), sessions).fetch(source, None)
+
+
+def test_fetch_limits_candidates_to_newest_max_items_per_feed(
+    monkeypatch: pytest.MonkeyPatch, sessions: sessionmaker[Session], source: SourceConfig,
+) -> None:
+    feed = """<rss version="2.0"><channel><title>Sample</title>
+      <item><title>Oldest</title><link>https://example.test/oldest</link>
+        <description>short</description><pubDate>Mon, 23 Nov 2026 12:00:00 GMT</pubDate></item>
+      <item><title>Newest</title><link>https://example.test/newest</link>
+        <description>short</description><pubDate>Thu, 26 Nov 2026 12:00:00 GMT</pubDate></item>
+      <item><title>Middle</title><link>https://example.test/middle</link>
+        <description>short</description><pubDate>Wed, 25 Nov 2026 12:00:00 GMT</pubDate></item>
+      <item><title>Older</title><link>https://example.test/older</link>
+        <description>short</description><pubDate>Tue, 24 Nov 2026 12:00:00 GMT</pubDate></item>
+    </channel></rss>"""
+    requested: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requested.append(request.url.path)
+        if request.url.path == "/feed.xml":
+            return httpx.Response(200, text=feed)
+        return httpx.Response(200, text="<html><body><article><p>Extracted body text.</p></article></body></html>")
+
+    mock_http(monkeypatch, handle)
+    settings = Settings(_env_file=None, max_items_per_feed=2, min_summary_length_for_fulltext=50)
+    result = rss.RSSFetcher(settings, sessions).fetch(source, None)
+
+    assert [article.title for article in result.articles] == ["Newest", "Middle"]
+    assert requested == ["/feed.xml", "/newest", "/middle"]

@@ -2,7 +2,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, HttpUrl, SecretStr
+from pydantic import BaseModel, Field, HttpUrl, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,12 +14,14 @@ class Settings(BaseSettings):
     llm_base_url: HttpUrl = HttpUrl("https://api.openai.com/v1")
     llm_api_key: SecretStr | None = None
     llm_model: str = "gpt-4o-mini"
+    llm_reasoning_effort: Literal["low", "medium", "high", "xhigh"] | None = None
     llm_timeout_seconds: int = Field(60, gt=0)
     llm_max_retries: int = Field(2, ge=0)
     http_proxy: str = ""
     http_timeout_seconds: int = Field(15, gt=0)
     user_agent: str = "AINewsBot/1.0 (+https://yourblog.example.com)"
     min_summary_length_for_fulltext: int = Field(300, ge=0)
+    max_items_per_feed: int = Field(20, gt=0)
     max_input_chars_for_llm: int = Field(12000, gt=0)
     fetch_batch_limit_per_run: int = Field(50, gt=0)
     enable_scheduler: bool = True
@@ -33,6 +35,13 @@ class Settings(BaseSettings):
     admin_api_key: SecretStr | None = None
     site_title: str = "AI Frontier News"
     site_link: HttpUrl = HttpUrl("https://yourblog.example.com")
+
+    @field_validator("llm_reasoning_effort", mode="before")
+    @classmethod
+    def _empty_reasoning_effort_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
 
 class SourceConfig(BaseModel):

@@ -50,6 +50,14 @@ class RSSFetcher(BaseFetcher):
             if not candidates:
                 return result
 
+            if len(candidates) > self.settings.max_items_per_feed:
+                newest = sorted(
+                    candidates.items(),
+                    key=lambda pair: pair[1].published_at,
+                    reverse=True,
+                )[: self.settings.max_items_per_feed]
+                candidates = dict(newest)
+
             query = select(RawItem.url_hash).where(RawItem.url_hash.in_(candidates))
             with self.sessions() as session:
                 existing = set(session.scalars(query))

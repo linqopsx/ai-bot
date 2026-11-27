@@ -24,7 +24,9 @@ def test_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_sources() -> None:
     path = Path(__file__).resolve().parents[1] / "config/sources.yaml"
     sources = load_sources(path)
-    assert {s.id for s in sources} == {"openai-blog", "google-ai-blog", "deepmind-blog", "huggingface-blog"}
+    ids = {s.id for s in sources}
+    assert {"openai-blog", "google-ai-blog", "deepmind-blog", "huggingface-blog"}.issubset(ids)
+    assert {"deepseek-official", "qwen-official", "bytedance-seed", "zhipu-ai", "kimi-moonshot", "tencent-hunyuan"}.issubset(ids)
 
 
 def test_database(tmp_path: Path) -> None:

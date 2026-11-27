@@ -22,10 +22,17 @@ class LLMConfigurationError(ValueError):
 
 
 class LLMClient:
-    def __init__(self, client: OpenAI, model: str, max_retries: int) -> None:
+    def __init__(
+        self,
+        client: OpenAI,
+        model: str,
+        max_retries: int,
+        reasoning_effort: str | None = None,
+    ) -> None:
         self.client = client
         self.model = model
         self.max_retries = max_retries
+        self.reasoning_effort = reasoning_effort
 
     def complete(
         self,
@@ -39,14 +46,16 @@ class LLMClient:
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ]
+        extra_kwargs: dict[str, object] = {}
+        if json_mode:
+            extra_kwargs["response_format"] = {"type": "json_object"}
+        if self.reasoning_effort:
+            extra_kwargs["reasoning_effort"] = self.reasoning_effort
         for attempt in range(self.max_retries + 1):
             try:
-                if json_mode:
-                    result = self.client.chat.completions.create(
-                        model=self.model, messages=messages, response_format={"type": "json_object"},
-                    )
-                else:
-                    result = self.client.chat.completions.create(model=self.model, messages=messages)
+                result = self.client.chat.completions.create(
+                    model=self.model, messages=messages, **extra_kwargs,
+                )
                 content = result.choices[0].message.content if result.choices else None
                 if not content or not content.strip():
                     raise ValueError("Empty LLM response")
@@ -78,4 +87,4 @@ def open_llm(settings: Settings) -> Iterator[LLMClient]:
         timeout=settings.llm_timeout_seconds,
         max_retries=0,
     ) as client:
-        yield LLMClient(client, settings.llm_model, settings.llm_max_retries)
+        yield LLMClient(client, settings.llm_model, settings.llm_max_retries, settings.llm_reasoning_effort)
