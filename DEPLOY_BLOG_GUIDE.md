@@ -33,7 +33,7 @@ ai-news-bot serve (单进程 uvicorn + FastAPI + APScheduler + SQLite)
 
 #### 2.1 拉取代码并安装依赖
 ```bash
-git clone <YOUR_GIT_REPO_URL> /opt/ai-news-bot
+git clone https://github.com/linqopsx/ai-bot.git /opt/ai-news-bot
 cd /opt/ai-news-bot
 python3.11 -m venv .venv
 .venv/bin/pip install --upgrade pip
@@ -274,7 +274,7 @@ curl -s -H "X-API-Key: <你的 ADMIN_API_KEY>" "https://news-api.yourblog.com/ap
 ```text
 请帮我把 AI 前沿资讯机器人部署上线并接入我的博客：
 
-1. 后端仓库地址：<填入你的 Git 仓库地址>
+1. 后端仓库地址：https://github.com/linqopsx/ai-bot.git
 2. 参考仓库内的 DEPLOY_BLOG_GUIDE.md 完成：
    - 后端服务部署（按我当前服务器环境选择 systemd 或 Docker Compose）
    - Nginx/Caddy HTTPS 反向代理（配置好 CORS 允许我的博客域名访问）
