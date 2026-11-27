@@ -6,7 +6,17 @@ build-backend = "setuptools.build_meta"
 name = "ai-news-bot"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["SQLAlchemy>=2.0,<3", "pydantic>=2,<3", "pydantic-settings>=2,<3", "PyYAML>=6"]
+dependencies = [
+    "SQLAlchemy>=2.0,<3",
+    "pydantic>=2,<3",
+    "pydantic-settings>=2,<3",
+    "PyYAML>=6",
+    "httpx>=0.28,<1",
+    "feedparser>=6.0.11,<7",
+    "beautifulsoup4>=4.12,<5",
+    "trafilatura>=2,<3",
+    "urllib3[socks]>=2,<3",  # Trafilatura imports the SOCKS adapter at startup.
+]
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
