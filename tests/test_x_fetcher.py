@@ -166,7 +166,12 @@ def test_x_fetcher_filters_deduplicates_and_enriches_external_link(
         pytest.fail(f"Unexpected request: {request.url}")
 
     mock_http(monkeypatch, handle)
-    settings = Settings(_env_file=None, x_api_key="test-x-key")
+    settings = Settings(
+        _env_file=None,
+        x_api_provider="twitterapi",
+        x_api_base_url="https://api.twitterapi.io",
+        x_api_key="test-x-key",
+    )
     result = x_module.XFetcher(settings, sessions).fetch(x_source, None)
 
     assert len(result.articles) == 1
@@ -192,4 +197,49 @@ def test_x_fetcher_requires_api_key_and_handles_api_error(
 
     mock_http(monkeypatch, lambda _: httpx.Response(200, json={"status": "error", "msg": "user not found"}))
     with pytest.raises(ValueError, match="user not found"):
-        x_module.XFetcher(Settings(_env_file=None, x_api_key="test-x-key"), sessions).fetch(x_source, None)
+        x_module.XFetcher(
+            Settings(_env_file=None, x_api_provider="twitterapi", x_api_key="test-x-key"), sessions,
+        ).fetch(x_source, None)
+
+
+def test_x_fetcher_tikhub_provider_parses_timeline_and_filters_retweets(
+    monkeypatch: pytest.MonkeyPatch, sessions: sessionmaker[Session], x_source: SourceConfig,
+) -> None:
+    payload = {
+        "code": 200,
+        "data": {
+            "timeline": [
+                {
+                    "tweet_id": "2125853628250599730",
+                    "created_at": "Thu Nov 26 07:26:16 +0000 2026",
+                    "text": "Banked reset is online",
+                    "author": {"name": "Tibo", "screen_name": "thsottiaux"},
+                    "entities": [],
+                },
+                {
+                    "tweet_id": "2125853628250599731",
+                    "created_at": "Thu Nov 26 07:00:00 +0000 2026",
+                    "text": "RT @OpenAI: Some retweet",
+                    "author": {"name": "Tibo", "screen_name": "thsottiaux"},
+                    "entities": [],
+                },
+            ]
+        },
+    }
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/v1/twitter/web/fetch_user_post_tweet"
+        assert request.url.params["screen_name"] == "thsottiaux"
+        assert request.headers["Authorization"] == "Bearer tikhub-secret"
+        return httpx.Response(200, json=payload)
+
+    mock_http(monkeypatch, handle)
+    settings = Settings(_env_file=None, x_api_provider="tikhub", x_api_key="tikhub-secret")
+    result = x_module.XFetcher(settings, sessions).fetch(x_source, None)
+
+    assert len(result.articles) == 1
+    article = result.articles[0]
+    assert article.url == "https://x.com/thsottiaux/status/2125853628250599730"
+    assert article.title == "@thsottiaux: Banked reset is online"
+    assert article.author == "Tibo (@thsottiaux)"
+    assert article.published_at == datetime(2026, 11, 26, 7, 26, 16, tzinfo=UTC)

@@ -20,7 +20,8 @@ class Settings(BaseSettings):
     http_proxy: str = ""
     http_timeout_seconds: int = Field(15, gt=0)
     user_agent: str = "AINewsBot/1.0 (+https://yourblog.example.com)"
-    x_api_base_url: HttpUrl = HttpUrl("https://api.twitterapi.io")
+    x_api_provider: Literal["tikhub", "twitterapi"] = "tikhub"
+    x_api_base_url: HttpUrl = HttpUrl("https://api.tikhub.io")
     x_api_key: SecretStr | None = None
     min_summary_length_for_fulltext: int = Field(300, ge=0)
     max_items_per_feed: int = Field(20, gt=0)

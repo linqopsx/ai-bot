@@ -124,7 +124,7 @@ sources:
     enabled: true
 
   # ==================== X (Twitter) Key Accounts ====================
-  # 在 .env 中填入 X_API_KEY（TwitterAPI.io）后，将以下需要监控的账号 enabled 改为 true
+  # 需在 .env 中配置 X_API_KEY（默认 TikHub：X_API_PROVIDER=tikhub）
   - id: x-tibo
     name: "X · Tibo (@thsottiaux)"
     type: x
@@ -136,7 +136,7 @@ sources:
     include_replies: false
     include_retweets: false
     interval_minutes: 30
-    enabled: false
+    enabled: true
 
   - id: x-openai
     name: "X · OpenAI (@OpenAI)"
@@ -149,7 +149,7 @@ sources:
     include_replies: false
     include_retweets: false
     interval_minutes: 30
-    enabled: false
+    enabled: true
 
   - id: x-deepmind
     name: "X · Google DeepMind (@GoogleDeepMind)"
@@ -162,7 +162,7 @@ sources:
     include_replies: false
     include_retweets: false
     interval_minutes: 30
-    enabled: false
+    enabled: true
 
   - id: x-anthropic
     name: "X · Anthropic (@AnthropicAI)"
@@ -175,7 +175,7 @@ sources:
     include_replies: false
     include_retweets: false
     interval_minutes: 30
-    enabled: false
+    enabled: true
 
   - id: x-sama
     name: "X · Sam Altman (@sama)"
@@ -188,7 +188,7 @@ sources:
     include_replies: false
     include_retweets: false
     interval_minutes: 30
-    enabled: false
+    enabled: true
 
   - id: x-karpathy
     name: "X · Andrej Karpathy (@karpathy)"
@@ -201,7 +201,7 @@ sources:
     include_replies: false
     include_retweets: false
     interval_minutes: 60
-    enabled: false
+    enabled: true
 
   - id: x-qwen
     name: "X · Qwen (@Alibaba_Qwen)"
@@ -214,7 +214,7 @@ sources:
     include_replies: false
     include_retweets: false
     interval_minutes: 30
-    enabled: false
+    enabled: true
 
   - id: x-deepseek
     name: "X · DeepSeek (@deepseek_ai)"
@@ -227,4 +227,4 @@ sources:
     include_replies: false
     include_retweets: false
     interval_minutes: 30
-    enabled: false
+    enabled: true

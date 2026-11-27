@@ -17,7 +17,7 @@ INTERNAL_X_HOSTS = {"x.com", "www.x.com", "twitter.com", "www.twitter.com", "t.c
 
 
 class XFetcher(BaseFetcher):
-    """Fetch recent posts from an X (Twitter) account via TwitterAPI.io-compatible REST API."""
+    """Fetch recent posts from an X (Twitter) account via TikHub or TwitterAPI.io."""
 
     def __init__(self, settings: Settings, sessions: sessionmaker[Session]) -> None:
         self.settings = settings
@@ -31,15 +31,24 @@ class XFetcher(BaseFetcher):
         if not source.handle:
             raise ValueError(f"X source {source.id} is missing handle")
 
-        endpoint = f"{str(self.settings.x_api_base_url).rstrip('/')}/twitter/user/last_tweets"
-        params = {
-            "userName": source.handle,
-            "includeReplies": str(source.include_replies).lower(),
-        }
-        headers = {
-            "X-API-Key": key,
-            "User-Agent": self.settings.user_agent,
-        }
+        base_url = str(self.settings.x_api_base_url).rstrip("/")
+        if self.settings.x_api_provider == "tikhub":
+            endpoint = f"{base_url}/api/v1/twitter/web/fetch_user_post_tweet"
+            params: dict[str, str] = {"screen_name": source.handle}
+            headers = {
+                "Authorization": f"Bearer {key}",
+                "User-Agent": self.settings.user_agent,
+            }
+        else:
+            endpoint = f"{base_url}/twitter/user/last_tweets"
+            params = {
+                "userName": source.handle,
+                "includeReplies": str(source.include_replies).lower(),
+            }
+            headers = {
+                "X-API-Key": key,
+                "User-Agent": self.settings.user_agent,
+            }
 
         with Client(
             proxy=self.settings.http_proxy or None,
@@ -50,14 +59,14 @@ class XFetcher(BaseFetcher):
             response = client.get(endpoint, params=params)
             response.raise_for_status()
             payload = response.json()
-            if payload.get("status") == "error":
-                raise ValueError(f"X API error for @{source.handle}: {payload.get('msg') or 'unknown error'}")
+            raw_tweets = _extract_tweets_list(payload, self.settings.x_api_provider, source.handle)
 
-            raw_tweets = (payload.get("data") or {}).get("tweets") or payload.get("tweets") or []
             candidates: dict[str, tuple[RawArticle, list[str]]] = {}
             fetched_at = datetime.now(UTC)
 
             for tweet in raw_tweets:
+                if not isinstance(tweet, dict):
+                    continue
                 parsed = _parse_tweet(tweet, source, fetched_at)
                 if parsed is None:
                     continue
@@ -92,21 +101,54 @@ class XFetcher(BaseFetcher):
         return result
 
 
+def _extract_tweets_list(payload: dict[str, Any], provider: str, handle: str) -> list[Any]:
+    if provider == "tikhub":
+        code = payload.get("code")
+        if code is not None and code != 200:
+            msg = payload.get("message") or payload.get("message_zh") or f"code {code}"
+            raise ValueError(f"TikHub X API error for @{handle}: {msg}")
+        data = payload.get("data")
+        if isinstance(data, dict):
+            timeline = data.get("timeline")
+            if isinstance(timeline, list):
+                return timeline
+        return []
+
+    if payload.get("status") == "error":
+        raise ValueError(f"X API error for @{handle}: {payload.get('msg') or 'unknown error'}")
+    data = payload.get("data")
+    if isinstance(data, dict) and isinstance(data.get("tweets"), list):
+        return data["tweets"]
+    tweets = payload.get("tweets")
+    return tweets if isinstance(tweets, list) else []
+
+
 def _parse_tweet(
     tweet: dict[str, Any], source: SourceConfig, fetched_at: datetime,
 ) -> tuple[RawArticle, list[str]] | None:
-    if not source.include_replies and tweet.get("isReply"):
+    text = str(tweet.get("text") or "").strip()
+    is_reply = bool(tweet.get("isReply") or tweet.get("in_reply_to_status_id_str"))
+    is_retweet = bool(
+        tweet.get("isRetweet")
+        or tweet.get("retweeted_tweet")
+        or tweet.get("retweeted")
+        or text.startswith("RT @")
+    )
+    if not source.include_replies and is_reply:
         return None
-    if not source.include_retweets and (tweet.get("isRetweet") or tweet.get("retweeted_tweet")):
+    if not source.include_retweets and is_retweet:
         return None
 
-    tweet_id = str(tweet.get("id") or "").strip()
-    text = str(tweet.get("text") or "").strip()
+    tweet_id = str(tweet.get("tweet_id") or tweet.get("id") or "").strip()
     if not tweet_id or not text:
         return None
 
-    author_info = tweet.get("author") or {}
-    handle = str(author_info.get("userName") or source.handle or "").strip().lstrip("@")
+    author_info = tweet.get("author") or tweet.get("user_info") or {}
+    if not isinstance(author_info, dict):
+        author_info = {}
+    handle = str(
+        author_info.get("screen_name") or author_info.get("userName") or source.handle or ""
+    ).strip().lstrip("@")
     author_name = str(author_info.get("name") or "").strip()
     author = f"{author_name} (@{handle})" if author_name and handle else (f"@{handle}" if handle else None)
 
@@ -114,13 +156,17 @@ def _parse_tweet(
     if not url:
         url = f"https://x.com/{handle}/status/{tweet_id}"
 
-    published_at = _parse_twitter_time(tweet.get("createdAt"), fetched_at)
+    published_at = _parse_twitter_time(tweet.get("created_at") or tweet.get("createdAt"), fetched_at)
 
     parts = [text]
-    quoted = tweet.get("quoted_tweet") or tweet.get("quotedTweet")
+    quoted = tweet.get("quoted_tweet") or tweet.get("quotedTweet") or tweet.get("quoted")
     if isinstance(quoted, dict):
         q_text = str(quoted.get("text") or "").strip()
-        q_author = str((quoted.get("author") or {}).get("userName") or "").strip()
+        q_author_obj = quoted.get("author") or quoted.get("user_info") or {}
+        q_author = str(
+            (q_author_obj.get("screen_name") or q_author_obj.get("userName") or "")
+            if isinstance(q_author_obj, dict) else ""
+        ).strip()
         if q_text:
             prefix = f"@{q_author}: " if q_author else ""
             parts.append(f"\n[Quoted Tweet] {prefix}{q_text}")
@@ -159,8 +205,12 @@ def _parse_twitter_time(value: Any, fallback: datetime) -> datetime:
 
 def _extract_external_urls(tweet: dict[str, Any]) -> list[str]:
     urls: list[str] = []
-    entities = tweet.get("entities") or {}
+    entities = tweet.get("entities")
+    if not isinstance(entities, dict):
+        return urls
     for item in entities.get("urls") or []:
+        if not isinstance(item, dict):
+            continue
         candidate = str(item.get("expanded_url") or item.get("unwound_url") or item.get("url") or "").strip()
         if not candidate:
             continue
