@@ -2,7 +2,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, HttpUrl, SecretStr, field_validator
+from pydantic import BaseModel, Field, HttpUrl, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     http_proxy: str = ""
     http_timeout_seconds: int = Field(15, gt=0)
     user_agent: str = "AINewsBot/1.0 (+https://yourblog.example.com)"
+    x_api_base_url: HttpUrl = HttpUrl("https://api.twitterapi.io")
+    x_api_key: SecretStr | None = None
     min_summary_length_for_fulltext: int = Field(300, ge=0)
     max_items_per_feed: int = Field(20, gt=0)
     max_input_chars_for_llm: int = Field(12000, gt=0)
@@ -47,14 +49,28 @@ class Settings(BaseSettings):
 class SourceConfig(BaseModel):
     id: str = Field(min_length=1, max_length=100)
     name: str = Field(min_length=1, max_length=255)
-    type: Literal["rss"]
-    url: HttpUrl
+    type: Literal["rss", "x"]
+    url: HttpUrl | None = None
+    handle: str | None = None
     category: Literal["official", "research", "media", "community"]
     region: Literal["global", "cn"]
     weight: int = Field(ge=1, le=10)
-    fetch_full_text: bool
+    fetch_full_text: bool = True
+    include_replies: bool = False
+    include_retweets: bool = False
     interval_minutes: int = Field(gt=0)
     enabled: bool
+
+    @model_validator(mode="after")
+    def _validate_source_target(self) -> "SourceConfig":
+        if self.type == "rss" and self.url is None:
+            raise ValueError("RSS source requires url")
+        if self.type == "x":
+            cleaned = (self.handle or "").strip().lstrip("@")
+            if not cleaned:
+                raise ValueError("X source requires handle")
+            self.handle = cleaned
+        return self
 
 
 class SourcesFile(BaseModel):

@@ -122,3 +122,109 @@ sources:
     fetch_full_text: true
     interval_minutes: 60
     enabled: true
+
+  # ==================== X (Twitter) Key Accounts ====================
+  # 在 .env 中填入 X_API_KEY（TwitterAPI.io）后，将以下需要监控的账号 enabled 改为 true
+  - id: x-tibo
+    name: "X · Tibo (@thsottiaux)"
+    type: x
+    handle: thsottiaux
+    category: community
+    region: global
+    weight: 9
+    fetch_full_text: true
+    include_replies: false
+    include_retweets: false
+    interval_minutes: 30
+    enabled: false
+
+  - id: x-openai
+    name: "X · OpenAI (@OpenAI)"
+    type: x
+    handle: OpenAI
+    category: official
+    region: global
+    weight: 10
+    fetch_full_text: true
+    include_replies: false
+    include_retweets: false
+    interval_minutes: 30
+    enabled: false
+
+  - id: x-deepmind
+    name: "X · Google DeepMind (@GoogleDeepMind)"
+    type: x
+    handle: GoogleDeepMind
+    category: official
+    region: global
+    weight: 10
+    fetch_full_text: true
+    include_replies: false
+    include_retweets: false
+    interval_minutes: 30
+    enabled: false
+
+  - id: x-anthropic
+    name: "X · Anthropic (@AnthropicAI)"
+    type: x
+    handle: AnthropicAI
+    category: official
+    region: global
+    weight: 10
+    fetch_full_text: true
+    include_replies: false
+    include_retweets: false
+    interval_minutes: 30
+    enabled: false
+
+  - id: x-sama
+    name: "X · Sam Altman (@sama)"
+    type: x
+    handle: sama
+    category: community
+    region: global
+    weight: 9
+    fetch_full_text: true
+    include_replies: false
+    include_retweets: false
+    interval_minutes: 30
+    enabled: false
+
+  - id: x-karpathy
+    name: "X · Andrej Karpathy (@karpathy)"
+    type: x
+    handle: karpathy
+    category: community
+    region: global
+    weight: 9
+    fetch_full_text: true
+    include_replies: false
+    include_retweets: false
+    interval_minutes: 60
+    enabled: false
+
+  - id: x-qwen
+    name: "X · Qwen (@Alibaba_Qwen)"
+    type: x
+    handle: Alibaba_Qwen
+    category: official
+    region: cn
+    weight: 10
+    fetch_full_text: true
+    include_replies: false
+    include_retweets: false
+    interval_minutes: 30
+    enabled: false
+
+  - id: x-deepseek
+    name: "X · DeepSeek (@deepseek_ai)"
+    type: x
+    handle: deepseek_ai
+    category: official
+    region: cn
+    weight: 10
+    fetch_full_text: true
+    include_replies: false
+    include_retweets: false
+    interval_minutes: 30
+    enabled: false

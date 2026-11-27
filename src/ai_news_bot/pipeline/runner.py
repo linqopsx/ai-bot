@@ -11,6 +11,7 @@ from ai_news_bot.db.models import AIArticle, RawItem, SourceState
 from ai_news_bot.fetchers.base import BaseFetcher
 from ai_news_bot.fetchers.extractor import hash_url
 from ai_news_bot.fetchers.rss import RSSFetcher
+from ai_news_bot.fetchers.x import XFetcher
 from ai_news_bot.processor.llm_client import LLMRequestError, open_llm
 from ai_news_bot.processor.summarizer import summarize_article
 
@@ -42,7 +43,10 @@ class PipelineRunner:
     def __init__(self, settings: Settings, sessions: sessionmaker[Session]) -> None:
         self.settings = settings
         self.sessions = sessions
-        self.fetchers: dict[str, BaseFetcher] = {"rss": RSSFetcher(settings, sessions)}
+        self.fetchers: dict[str, BaseFetcher] = {
+            "rss": RSSFetcher(settings, sessions),
+            "x": XFetcher(settings, sessions),
+        }
 
     def run_fetch(self, source_ids: list[str] | None = None, *, due_only: bool = False) -> FetchSummary:
         summary = FetchSummary()
