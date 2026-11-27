@@ -2,7 +2,6 @@ import argparse
 import json
 from dataclasses import asdict
 from datetime import date
-from importlib.util import find_spec
 from zoneinfo import ZoneInfoNotFoundError
 
 from sqlalchemy.orm import sessionmaker
@@ -36,9 +35,6 @@ def main(argv: list[str] | None = None) -> int:
     digest_command.add_argument("--date", type=parse_date, metavar="YYYY-MM-DD")
     commands.add_parser("serve", help="Start the FastAPI server")
     args = parser.parse_args(argv)
-    if args.command == "serve" and find_spec("ai_news_bot.api.app") is None:
-        parser.error("serve requires the FastAPI app from milestone M4")
-
     configure_logging()
     try:
         settings = Settings()

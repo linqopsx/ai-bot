@@ -1,6 +1,6 @@
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select, update
 from sqlalchemy.dialects.sqlite import insert
@@ -44,19 +44,27 @@ class PipelineRunner:
         self.sessions = sessions
         self.fetchers: dict[str, BaseFetcher] = {"rss": RSSFetcher(settings, sessions)}
 
-    def run_fetch(self, source_ids: list[str] | None = None) -> FetchSummary:
+    def run_fetch(self, source_ids: list[str] | None = None, *, due_only: bool = False) -> FetchSummary:
         summary = FetchSummary()
+        started_at = datetime.now(UTC)
+        poll_minute = started_at.replace(second=0, microsecond=0)
         for source in load_sources(self.settings.sources_config_path):
             if not source.enabled or (source_ids is not None and source.id not in source_ids):
                 continue
+            with self.sessions() as session:
+                state = session.get(SourceState, source.id)
+            if due_only and state is not None and state.last_fetched_at is not None:
+                last_poll = state.last_fetched_at.replace(tzinfo=UTC, second=0, microsecond=0)
+                if poll_minute - last_poll < timedelta(minutes=source.interval_minutes):
+                    continue
             summary.sources_checked += 1
             try:
-                added, not_modified = self._fetch_source(source)
+                added, not_modified = self._fetch_source(source, state, started_at)
             except Exception as exc:
                 summary.failed += 1
                 error = f"{type(exc).__name__}: {exc}"
                 logger.warning("Fetch failed for %s: %s", source.id, error)
-                values = {"last_fetched_at": datetime.now(UTC), "last_error": error}
+                values = {"last_fetched_at": started_at, "last_error": error}
                 statement = insert(SourceState).values(source_id=source.id, consecutive_failures=1, **values)
                 with self.sessions.begin() as session:
                     session.execute(statement.on_conflict_do_update(
@@ -68,9 +76,9 @@ class PipelineRunner:
             summary.not_modified += int(not_modified)
         return summary
 
-    def _fetch_source(self, source: SourceConfig) -> tuple[int, bool]:
-        with self.sessions() as session:
-            state = session.get(SourceState, source.id)
+    def _fetch_source(
+        self, source: SourceConfig, state: SourceState | None, started_at: datetime,
+    ) -> tuple[int, bool]:
         result = self.fetchers[source.type].fetch(source, state)
         fetched_at = datetime.now(UTC)
         added = 0
@@ -87,7 +95,7 @@ class PipelineRunner:
             values = {
                 "etag": result.etag,
                 "last_modified": result.last_modified,
-                "last_fetched_at": fetched_at,
+                "last_fetched_at": started_at,
                 "last_success_at": fetched_at,
                 "consecutive_failures": 0,
                 "last_error": None,
@@ -145,5 +153,5 @@ class PipelineRunner:
                 summary.skipped += int(status == "skipped")
         return summary
 
-    def run_all(self, source_ids: list[str] | None = None) -> RunSummary:
-        return RunSummary(fetch=self.run_fetch(source_ids), process=self.run_process())
+    def run_all(self, source_ids: list[str] | None = None, *, due_only: bool = False) -> RunSummary:
+        return RunSummary(fetch=self.run_fetch(source_ids, due_only=due_only), process=self.run_process())

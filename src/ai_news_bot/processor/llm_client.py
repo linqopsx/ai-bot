@@ -17,6 +17,10 @@ class LLMRequestError(RuntimeError):
     pass
 
 
+class LLMConfigurationError(ValueError):
+    pass
+
+
 class LLMClient:
     def __init__(self, client: OpenAI, model: str, max_retries: int) -> None:
         self.client = client
@@ -67,7 +71,7 @@ class LLMClient:
 def open_llm(settings: Settings) -> Iterator[LLMClient]:
     key = settings.llm_api_key.get_secret_value().strip() if settings.llm_api_key else ""
     if not key or key == "your-api-key-here":
-        raise ValueError("Set LLM_API_KEY in .env or the environment")
+        raise LLMConfigurationError("Set LLM_API_KEY in .env or the environment")
     with OpenAI(
         base_url=str(settings.llm_base_url),
         api_key=key,

@@ -3,11 +3,15 @@ from pathlib import Path
 
 from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.engine import make_url
-from sqlalchemy.pool import ConnectionPoolEntry
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import ConnectionPoolEntry
 
 from ai_news_bot.config import Settings
 from ai_news_bot.db.models import Base
+
+
+def sqlite_casefold(value: str | None) -> str | None:
+    return None if value is None else value.casefold()
 
 
 def create_db_engine(database_url: str) -> Engine:
@@ -20,6 +24,7 @@ def create_db_engine(database_url: str) -> Engine:
     def configure_connection(connection: sqlite3.Connection, _: ConnectionPoolEntry) -> None:
         connection.execute("PRAGMA journal_mode=WAL").close()
         connection.execute("PRAGMA foreign_keys=ON").close()
+        connection.create_function("casefold", 1, sqlite_casefold, deterministic=True)
 
     return engine
 

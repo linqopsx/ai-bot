@@ -18,6 +18,7 @@ from ai_news_bot.db.database import create_db_engine, init_db
 from ai_news_bot.db.models import AIArticle, DailyDigest, RawItem, SourceState
 from ai_news_bot.fetchers import rss
 from ai_news_bot.fetchers.extractor import hash_url
+from ai_news_bot.pipeline import runner as runner_module
 from ai_news_bot.pipeline.runner import PipelineRunner
 from ai_news_bot.processor import digest as digest_module, llm_client
 from ai_news_bot.processor.digest import generate_digest
@@ -202,12 +203,41 @@ def test_fetch_process_and_source_recovery(
 
     last = runner.run_fetch()
     assert asdict(last) == {"sources_checked": 2, "fetched_new": 0, "not_modified": 1, "failed": 0}
+    assert runner.run_fetch(due_only=True).sources_checked == 0
     assert "/disabled.xml" not in seen
     with sessions() as session:
         broken = session.get(SourceState, "broken")
         assert broken is not None and broken.last_success_at is not None
         assert broken.consecutive_failures == 0 and broken.last_error is None
         assert session.scalars(select(RawItem.url_hash)).all() == [hash_url("https://example.test/release")]
+
+
+def test_scheduled_fetch_checks_intervals_at_minute_precision(
+    settings: Settings, sessions: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tick = datetime(2026, 11, 27, 4, 30, tzinfo=UTC)
+    with sessions.begin() as session:
+        session.add(SourceState(
+            source_id="sample", last_fetched_at=tick - timedelta(minutes=29, seconds=55), etag='"saved"',
+        ))
+
+    current_time = tick - timedelta(seconds=1)
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> datetime:
+            return current_time.astimezone(tz)
+
+    def client(**kwargs: object) -> httpx.Client:
+        return httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(304)))
+
+    monkeypatch.setattr(runner_module, "datetime", FixedDatetime)
+    monkeypatch.setattr(rss, "Client", client)
+    runner = PipelineRunner(settings, sessions)
+    assert runner.run_fetch(["sample"], due_only=True).sources_checked == 0
+
+    current_time = tick
+    assert runner.run_fetch(["sample"], due_only=True).not_modified == 1
 
 
 def test_digest_filters_by_local_date_and_updates_existing_row(
