@@ -1,0 +1,44 @@
+sources:
+  - id: openai-blog
+    name: OpenAI Blog
+    type: rss
+    url: https://openai.com/news/rss.xml
+    category: official          # official | research | media | community
+    region: global              # global | cn
+    weight: 10                  # 1-10
+    fetch_full_text: true
+    interval_minutes: 30
+    enabled: true
+
+  - id: google-ai-blog
+    name: Google AI Blog
+    type: rss
+    url: https://blog.google/technology/ai/rss/
+    category: official
+    region: global
+    weight: 10
+    fetch_full_text: true
+    interval_minutes: 30
+    enabled: true
+
+  - id: deepmind-blog
+    name: Google DeepMind
+    type: rss
+    url: https://deepmind.google/blog/rss.xml
+    category: official
+    region: global
+    weight: 10
+    fetch_full_text: true
+    interval_minutes: 30
+    enabled: true
+
+  - id: huggingface-blog
+    name: Hugging Face Blog
+    type: rss
+    url: https://huggingface.co/blog/feed.xml
+    category: community
+    region: global
+    weight: 8
+    fetch_full_text: true
+    interval_minutes: 60
+    enabled: true
