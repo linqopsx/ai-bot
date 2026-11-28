@@ -341,3 +341,68 @@ sources:
     include_retweets: false
     interval_minutes: 30
     enabled: true
+
+  - id: x-openaidevs
+    name: "X · OpenAI Developers (@OpenAIDevs)"
+    type: x
+    handle: OpenAIDevs
+    category: official
+    region: global
+    weight: 10
+    fetch_full_text: true
+    include_replies: false
+    include_retweets: false
+    interval_minutes: 30
+    enabled: true
+
+  - id: x-bcherny
+    name: "X · Boris Cherny (@bcherny)"
+    type: x
+    handle: bcherny
+    category: community
+    region: global
+    weight: 9
+    fetch_full_text: true
+    include_replies: false
+    include_retweets: false
+    interval_minutes: 30
+    enabled: true
+
+  - id: x-alexalbert
+    name: "X · Alex Albert (@alexalbert__)"
+    type: x
+    handle: alexalbert__
+    category: community
+    region: global
+    weight: 9
+    fetch_full_text: true
+    include_replies: false
+    include_retweets: false
+    interval_minutes: 30
+    enabled: true
+
+  - id: x-cursor
+    name: "X · Cursor (@cursor_ai)"
+    type: x
+    handle: cursor_ai
+    category: official
+    region: global
+    weight: 9
+    fetch_full_text: true
+    include_replies: false
+    include_retweets: false
+    interval_minutes: 30
+    enabled: true
+
+  - id: x-kimi
+    name: "X · Kimi (@Kimi_Moonshot)"
+    type: x
+    handle: Kimi_Moonshot
+    category: official
+    region: cn
+    weight: 9
+    fetch_full_text: true
+    include_replies: false
+    include_retweets: false
+    interval_minutes: 30
+    enabled: true
