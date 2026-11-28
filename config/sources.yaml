@@ -44,6 +44,28 @@ sources:
     interval_minutes: 60
     enabled: true
 
+  - id: techcrunch-ai
+    name: TechCrunch AI
+    type: rss
+    url: https://techcrunch.com/category/artificial-intelligence/feed/
+    category: media
+    region: global
+    weight: 8
+    fetch_full_text: true
+    interval_minutes: 60
+    enabled: true
+
+  - id: theverge-ai
+    name: The Verge AI
+    type: rss
+    url: https://www.theverge.com/rss/ai-artificial-intelligence/index.xml
+    category: media
+    region: global
+    weight: 8
+    fetch_full_text: true
+    interval_minutes: 60
+    enabled: true
+
   # ==================== Domestic Official AI Vendors ====================
   - id: deepseek-official
     name: DeepSeek
@@ -227,4 +249,69 @@ sources:
     include_replies: false
     include_retweets: false
     interval_minutes: 30
+    enabled: true
+
+  - id: x-logank
+    name: "X · Logan Kilpatrick (@OfficialLoganK)"
+    type: x
+    handle: OfficialLoganK
+    category: community
+    region: global
+    weight: 9
+    fetch_full_text: true
+    include_replies: true
+    include_retweets: false
+    interval_minutes: 30
+    enabled: true
+
+  - id: x-googleai
+    name: "X · Google AI (@GoogleAI)"
+    type: x
+    handle: GoogleAI
+    category: official
+    region: global
+    weight: 9
+    fetch_full_text: true
+    include_replies: false
+    include_retweets: false
+    interval_minutes: 30
+    enabled: true
+
+  - id: x-geminiapp
+    name: "X · Gemini (@GeminiApp)"
+    type: x
+    handle: GeminiApp
+    category: official
+    region: global
+    weight: 9
+    fetch_full_text: true
+    include_replies: false
+    include_retweets: false
+    interval_minutes: 30
+    enabled: true
+
+  - id: x-claudeai
+    name: "X · Claude (@claudeai)"
+    type: x
+    handle: claudeai
+    category: official
+    region: global
+    weight: 9
+    fetch_full_text: true
+    include_replies: false
+    include_retweets: false
+    interval_minutes: 30
+    enabled: true
+
+  - id: x-demishassabis
+    name: "X · Demis Hassabis (@demishassabis)"
+    type: x
+    handle: demishassabis
+    category: community
+    region: global
+    weight: 9
+    fetch_full_text: true
+    include_replies: false
+    include_retweets: false
+    interval_minutes: 60
     enabled: true
