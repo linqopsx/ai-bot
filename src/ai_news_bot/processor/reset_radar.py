@@ -87,12 +87,17 @@ def _predict(signals: list[ResetSignal], now: datetime) -> ResetRadarContent:
     rounds = _reset_rounds(signals, now)
 
     last = rounds[-1] if rounds else None
-    announcement = next((
-        s for s in signals if s.event_type == "upcoming_reset" and (
-            (s.expected_window_end is not None and s.expected_window_end >= now)
-            or s.published_at >= now - timedelta(hours=72)
-        )
-    ), None)
+
+    def _is_active_announcement(s: ResetSignal) -> bool:
+        if s.event_type != "upcoming_reset":
+            return False
+        if s.expected_window_end is not None:
+            return s.expected_window_end >= now
+        if s.published_at < now - timedelta(hours=72):
+            return False
+        return last is None or _reset_time(last) < s.published_at
+
+    announcement = next((s for s in signals if _is_active_announcement(s)), None)
     prediction = ResetPrediction(sample_size=len(rounds))
     day = timedelta(days=1)
     elapsed = now - _reset_time(last) if last else None

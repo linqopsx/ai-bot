@@ -230,6 +230,19 @@ def test_announcement_overrides_recent_reset_and_expires(runner: PipelineRunner)
         assert build_reset_radar_snapshot(db, NOW + 2 * DAY)["status"] == "announced_upcoming"
 
 
+def test_past_deadline_and_fulfilled_announcements_expire(runner: PipelineRunner) -> None:
+    with runner.sessions.begin() as db:
+        # An announcement whose explicit deadline has passed must expire even within 72h.
+        signal(db, "upcoming_reset", NOW - 3 * HOUR, expected_window_end=NOW - HOUR)
+        assert build_reset_radar_snapshot(db, NOW)["active_announcement"] is None
+        # An undated announcement superseded by a later confirmed_reset is fulfilled.
+        signal(db, "upcoming_reset", NOW - 2 * HOUR)
+        assert build_reset_radar_snapshot(db, NOW)["status"] == "announced_upcoming"
+        signal(db, "confirmed_reset", NOW - HOUR)
+        assert build_reset_radar_snapshot(db, NOW)["active_announcement"] is None
+        assert build_reset_radar_snapshot(db, NOW)["status"] == "recently_reset"
+
+
 def test_hint_and_outage_count_once_even_outside_latest_eight(runner: PipelineRunner) -> None:
     with runner.sessions.begin() as db:
         signal(db, "outage", NOW - 48 * HOUR)
