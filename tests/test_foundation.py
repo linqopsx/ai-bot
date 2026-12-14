@@ -34,10 +34,13 @@ def test_database(tmp_path: Path) -> None:
     engine = create_db_engine(str(URL.create("sqlite", database=str(path))))
     init_db(engine)
     init_db(engine)
-    assert set(inspect(engine).get_table_names()) == {"sources_state", "raw_items", "ai_articles", "daily_digests"}
+    assert set(inspect(engine).get_table_names()) == {
+        "sources_state", "raw_items", "ai_articles", "daily_digests", "codex_reset_signals",
+    }
     engine.dispose()
     with engine.connect() as conn:
         assert conn.exec_driver_sql("PRAGMA journal_mode").scalar_one() == "wal"
         assert conn.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
     assert inspect(engine).get_foreign_keys("ai_articles")[0]["referred_table"] == "raw_items"
+    assert inspect(engine).get_foreign_keys("codex_reset_signals")[0]["referred_table"] == "raw_items"
     engine.dispose()

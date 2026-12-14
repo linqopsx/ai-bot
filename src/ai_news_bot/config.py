@@ -59,6 +59,7 @@ class SourceConfig(BaseModel):
     fetch_full_text: bool = True
     include_replies: bool = False
     include_retweets: bool = False
+    radar_only: bool = False
     interval_minutes: int = Field(gt=0)
     enabled: bool
 

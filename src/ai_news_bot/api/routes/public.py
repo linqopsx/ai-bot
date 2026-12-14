@@ -2,10 +2,10 @@ import json
 from collections.abc import Sequence
 from email.utils import format_datetime
 from html import escape
-from typing import Annotated, TypeVar
+from typing import Annotated, Any, TypeVar
 from xml.etree import ElementTree as ET
 
-from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi import APIRouter, Header, HTTPException, Query, Response
 from sqlalchemy import Select, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -18,10 +18,12 @@ from ai_news_bot.api.schemas import (
     FilterMetadata,
     Page,
     Pagination,
+    ResetRadarSnapshot,
     SourceCount,
     TagCount,
 )
 from ai_news_bot.db.models import AIArticle, DailyDigest
+from ai_news_bot.processor.reset_radar import build_reset_radar_snapshot
 
 router = APIRouter(tags=["public"])
 T = TypeVar("T")
@@ -35,6 +37,21 @@ def _page_items(db: Session, query: Select[tuple[T]], pagination: Pagination) ->
     offset = (pagination.page - 1) * pagination.page_size
     rows = db.scalars(query.offset(offset).limit(pagination.page_size)).all() if offset < total else []
     return total, rows
+
+
+@router.get("/codex/reset-radar", response_model=ResetRadarSnapshot, responses={304: {"description": "Not Modified"}})
+def reset_radar(
+    db: DbDep, response: Response, if_none_match: Annotated[str | None, Header()] = None,
+) -> dict[str, Any] | Response:
+    snapshot = build_reset_radar_snapshot(db)
+    tag = f'"{snapshot["content_hash"][:20]}"'
+    etag = f"W/{tag}"
+    if if_none_match and any(
+        token.strip() in ("*", tag, etag) for token in if_none_match.split(",")
+    ):
+        return Response(status_code=304, headers={"ETag": etag})
+    response.headers["ETag"] = etag
+    return snapshot
 
 
 @router.get("/articles")

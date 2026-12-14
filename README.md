@@ -54,7 +54,8 @@ Configure `LLM_BASE_URL`, `LLM_MODEL`, and `LLM_API_KEY` (any OpenAI-compatible 
 ```bash
 ai-news-bot fetch                        # Fetch incremental updates from configured sources
 ai-news-bot process                      # Run LLM classification & summarization
-ai-news-bot run                          # Fetch + process end-to-end
+ai-news-bot run                          # Fetch + summarize + extract Codex reset radar signals
+ai-news-bot reset-radar --out radar.json # Export Codex Reset Radar static snapshot (idempotent)
 ai-news-bot digest                       # Build today's daily digest (last 24h)
 ai-news-bot digest --date 2026-11-27     # Build/update digest for a specific date
 ai-news-bot serve                        # Launch FastAPI server (default :8000)
@@ -75,6 +76,7 @@ Interactive OpenAPI docs are available at `http://localhost:8000/docs`.
 | `GET /api/v1/digests/latest` | Latest daily digest with associated articles |
 | `GET /api/v1/digests` | Paginated digest archive |
 | `GET /api/v1/meta/filters` | Available tags, source counts, and filter facets |
+| `GET /api/v1/codex/reset-radar` | Codex Reset Radar signal feed & historical cadence forecast (ETag / `304`) |
 | `GET /api/v1/feed.xml` | Aggregated RSS feed of the latest 30 published articles |
 
 ### Admin Endpoints (`X-API-Key` Header)

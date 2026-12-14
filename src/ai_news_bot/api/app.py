@@ -48,7 +48,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=origins,
         allow_methods=["GET", "POST"],
-        allow_headers=["X-API-Key", "Content-Type"],
+        allow_headers=["X-API-Key", "Content-Type", "If-None-Match"],
+        expose_headers=["ETag"],
     )
     app.include_router(public.router, prefix="/api/v1")
     app.include_router(admin.router, prefix="/api/v1")

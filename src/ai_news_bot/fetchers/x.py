@@ -33,7 +33,8 @@ class XFetcher(BaseFetcher):
 
         base_url = str(self.settings.x_api_base_url).rstrip("/")
         if self.settings.x_api_provider == "tikhub":
-            endpoint = f"{base_url}/api/v1/twitter/web/fetch_user_post_tweet"
+            method = "fetch_user_tweet_replies" if source.include_replies else "fetch_user_post_tweet"
+            endpoint = f"{base_url}/api/v1/twitter/web/{method}"
             params: dict[str, str] = {"screen_name": source.handle}
             headers = {
                 "Authorization": f"Bearer {key}",
@@ -127,7 +128,16 @@ def _parse_tweet(
     tweet: dict[str, Any], source: SourceConfig, fetched_at: datetime,
 ) -> tuple[RawArticle, list[str]] | None:
     text = str(tweet.get("text") or "").strip()
-    is_reply = bool(tweet.get("isReply") or tweet.get("in_reply_to_status_id_str"))
+    tweet_id = str(tweet.get("tweet_id") or tweet.get("id") or "").strip()
+    if not tweet_id or not text:
+        return None
+
+    conversation = tweet.get("conversation_id") or tweet.get("conversationId")
+    is_reply = bool(
+        tweet.get("isReply") or tweet.get("in_reply_to_status_id_str")
+        or tweet.get("in_reply_to_status_id") or tweet.get("in_reply_to_screen_name")
+        or (conversation and str(conversation) != tweet_id)
+    )
     is_retweet = bool(
         tweet.get("isRetweet")
         or tweet.get("retweeted_tweet")
@@ -136,11 +146,10 @@ def _parse_tweet(
     )
     if not source.include_replies and is_reply:
         return None
-    if not source.include_retweets and is_retweet:
+    # A mixed timeline must not claim a normal post's globally unique URL before the blog feed.
+    if source.radar_only and source.include_replies and not is_reply:
         return None
-
-    tweet_id = str(tweet.get("tweet_id") or tweet.get("id") or "").strip()
-    if not tweet_id or not text:
+    if not source.include_retweets and is_retweet:
         return None
 
     author_info = tweet.get("author") or tweet.get("user_info") or {}
@@ -149,6 +158,8 @@ def _parse_tweet(
     handle = str(
         author_info.get("screen_name") or author_info.get("userName") or source.handle or ""
     ).strip().lstrip("@")
+    if source.radar_only and source.handle and handle.casefold() != source.handle.casefold():
+        return None
     author_name = str(author_info.get("name") or "").strip()
     author = f"{author_name} (@{handle})" if author_name and handle else (f"@{handle}" if handle else None)
 

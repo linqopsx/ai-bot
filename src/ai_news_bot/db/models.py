@@ -37,6 +37,28 @@ class RawItem(Base):
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class CodexResetSignal(Base):
+    __tablename__ = "codex_reset_signals"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    raw_item_id: Mapped[int] = mapped_column(ForeignKey("raw_items.id"), unique=True, index=True)
+    source_id: Mapped[str] = mapped_column(String(100), index=True)
+    source_name: Mapped[str] = mapped_column(String(255))
+    source_url: Mapped[str] = mapped_column(Text)
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    event_type: Mapped[str] = mapped_column(String(32), index=True)
+    scope: Mapped[str] = mapped_column(String(32))
+    effective_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expected_window_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expected_window_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    confidence: Mapped[float]
+    classifier: Mapped[str] = mapped_column(String(32))
+    summary_en: Mapped[str] = mapped_column(Text)
+    summary_zh: Mapped[str] = mapped_column(Text)
+    excerpt: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class AIArticle(Base):
     __tablename__ = "ai_articles"
 

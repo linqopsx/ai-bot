@@ -86,6 +86,55 @@ class FilterMetadata(BaseModel):
     priorities: list[str]
 
 
+class ResetFields(BaseModel):
+    event_type: Literal["confirmed_reset", "upcoming_reset", "hint", "outage", "none"]
+    scope: Literal["all", "plus", "pro", "weekly", "5h", "unknown"]
+    effective_at: UtcDateTime | None
+    expected_window_start: UtcDateTime | None
+    expected_window_end: UtcDateTime | None
+    confidence: float = Field(ge=0, le=1)
+    summary_en: str
+    summary_zh: str
+
+
+class ResetSignal(ResetFields):
+    model_config = ConfigDict(from_attributes=True)
+
+    source_id: str
+    source_name: str
+    source_url: str
+    published_at: UtcDateTime
+    classifier: Literal["prefilter", "llm", "heuristic"]
+    excerpt: str
+
+
+class ResetPrediction(BaseModel):
+    window_start: UtcDateTime | None = None
+    window_end: UtcDateTime | None = None
+    median_interval_days: float | None = None
+    iqr_days: float | None = None
+    days_since_last_reset: float | None = None
+    sample_size: int
+    reasons_en: list[str] = Field(default_factory=list)
+    reasons_zh: list[str] = Field(default_factory=list)
+
+
+class ResetRadarContent(BaseModel):
+    schema_version: Literal[1] = 1
+    status: Literal["announced_upcoming", "recently_reset", "high", "elevated", "low", "quiet"]
+    likelihood_score: float = Field(ge=0, le=1)
+    prediction: ResetPrediction
+    last_confirmed_reset: ResetSignal | None
+    active_announcement: ResetSignal | None
+    recent_signals: list[ResetSignal] = Field(max_length=8)
+    sources_monitored: list[str]
+
+
+class ResetRadarSnapshot(ResetRadarContent):
+    generated_at: UtcDateTime
+    content_hash: str
+
+
 class RunPipelineInput(BaseModel):
     source_ids: list[str] | None = None
 

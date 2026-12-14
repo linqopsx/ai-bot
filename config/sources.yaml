@@ -160,6 +160,32 @@ sources:
     interval_minutes: 30
     enabled: true
 
+  - id: x-tibo-replies
+    name: "X · Tibo replies (@thsottiaux)"
+    type: x
+    handle: thsottiaux
+    category: community
+    region: global
+    weight: 9
+    fetch_full_text: false
+    include_replies: true
+    include_retweets: false
+    interval_minutes: 30
+    radar_only: true
+    enabled: true
+
+  - id: openai-status
+    name: OpenAI Status
+    type: rss
+    url: https://status.openai.com/history.atom
+    category: official
+    region: global
+    weight: 10
+    fetch_full_text: false
+    interval_minutes: 30
+    radar_only: true
+    enabled: true
+
   - id: x-openai
     name: "X · OpenAI (@OpenAI)"
     type: x

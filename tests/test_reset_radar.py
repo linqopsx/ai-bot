@@ -1,0 +1,304 @@
+import hashlib
+import json
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.engine import URL
+from sqlalchemy.orm import Session, sessionmaker
+
+from ai_news_bot import cli
+from ai_news_bot.api.app import create_app
+from ai_news_bot.config import Settings, load_sources
+from ai_news_bot.db.database import create_db_engine, init_db
+from ai_news_bot.db.models import AIArticle, CodexResetSignal, RawItem
+from ai_news_bot.fetchers import x
+from ai_news_bot.fetchers.extractor import hash_url
+from ai_news_bot.pipeline.runner import PipelineRunner
+from ai_news_bot.processor import llm_client
+from ai_news_bot.processor.reset_radar import build_reset_radar_snapshot
+
+NOW = datetime(2026, 12, 14, 12, tzinfo=UTC)
+DAY = timedelta(days=1)
+HOUR = timedelta(hours=1)
+REPLIES = "x-tibo-replies"
+
+
+@pytest.fixture
+def runner(tmp_path: Path) -> Iterator[PipelineRunner]:
+    settings = Settings(
+        _env_file=None, database_url=str(URL.create("sqlite", database=str(tmp_path / "radar.db"))),
+        sources_config_path=Path(__file__).resolve().parents[1] / "config/sources.yaml",
+        enable_scheduler=False, llm_api_key="offline", llm_max_retries=0,
+        x_api_provider="tikhub", x_api_key="offline", fetch_batch_limit_per_run=1,
+    )
+    engine = create_db_engine(settings.database_url)
+    init_db(engine)
+    yield PipelineRunner(settings, sessionmaker(engine))
+    engine.dispose()
+
+
+@pytest.fixture
+def sdk(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    mock = MagicMock()
+    mock.return_value.__enter__.return_value = mock
+    monkeypatch.setattr(llm_client, "OpenAI", mock)
+    return mock
+
+
+def reply(**fields: object) -> SimpleNamespace:
+    message = SimpleNamespace(content=json.dumps(fields))
+    return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+
+def verdict(event: str, **overrides: object) -> SimpleNamespace:
+    return reply(**{
+        "event_type": event, "scope": "weekly", "effective_at": None,
+        "expected_window_start": None, "expected_window_end": None, "confidence": 0.9,
+        "summary_en": "Weekly reset", "summary_zh": "每周额度重置", **overrides,
+    })
+
+
+def raw(source: str, title: str, at: datetime = NOW, status: str = "pending") -> RawItem:
+    url = f"https://example.test/{source}/{title}/{at.timestamp()}"
+    return RawItem(
+        source_id=source, url=url, url_hash=hash_url(url), title=title,
+        published_at=at, fetched_at=at, status=status,
+    )
+
+
+def signal(db: Session, event: str, at: datetime, **fields: datetime) -> None:
+    item = raw("openai-status" if event == "outage" else REPLIES, event, at, "processed")
+    db.add(item)
+    db.flush()
+    db.add(CodexResetSignal(
+        raw_item_id=item.id, source_id=item.source_id, source_name="Source", source_url=item.url,
+        published_at=at, event_type=event, scope="all", confidence=0.8, classifier="llm",
+        summary_en=event, summary_zh="测试信号", excerpt="post", created_at=at, **fields,
+    ))
+
+
+def test_reply_source_does_not_claim_blog_posts(
+    runner: PipelineRunner, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sources = {s.id: s for s in load_sources(runner.settings.sources_config_path)}
+    assert not sources["x-tibo"].include_replies and not sources["x-tibo"].radar_only
+    assert sources[REPLIES].include_replies and sources[REPLIES].radar_only
+    assert sources["openai-status"].radar_only
+    paths = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path.split("/")[-1])
+        return httpx.Response(200, json={"code": 200, "data": {"timeline": [
+            {"tweet_id": "1", "text": "Normal post"},
+            {"tweet_id": "2", "text": "Thanks", "in_reply_to_status_id_str": "1"},
+            {"tweet_id": "3", "text": "Weekly reset?", "isReply": True, "author": {"screen_name": "other"}},
+            {"tweet_id": "4", "text": "RT @test", "isReply": True},
+            {"tweet_id": "5", "text": "Weekly reset", "conversation_id": "1"},
+        ]}})
+
+    monkeypatch.setattr(x, "Client", lambda **kwargs: httpx.Client(transport=httpx.MockTransport(handle)))
+    assert runner.run_fetch([REPLIES]).fetched_new == 2
+    assert runner.run_fetch(["x-tibo"]).fetched_new == 1
+    assert paths == ["fetch_user_tweet_replies", "fetch_user_post_tweet"]
+    with runner.sessions() as db:
+        assert db.scalars(select(RawItem.source_id).order_by(RawItem.id)).all() == [REPLIES, REPLIES, "x-tibo"]
+
+
+def test_run_all_isolates_radar_before_blog_limit_and_retries_nothing(
+    runner: PipelineRunner, sdk: MagicMock,
+) -> None:
+    with runner.sessions.begin() as db:
+        db.add_all([
+            raw("x-tibo", "New release", NOW - DAY), raw(REPLIES, "Thanks!"),
+            raw(REPLIES, "Reset weekly limits", NOW - HOUR),
+            raw("openai-status", "Elevated Codex errors", NOW - 2 * HOUR),
+        ])
+    complete = sdk.chat.completions.create
+    complete.side_effect = [
+        reply(is_ai_relevant=True, priority="P1", title_zh="发布", summary_one_liner="版本发布", commentary="更新"),
+        verdict("confirmed_reset", effective_at="2026-12-14T18:00:00+08:00"), verdict("outage"),
+    ]
+    assert runner.run_all(source_ids=[]).process.processed == 1
+    assert runner.run_reset_radar().processed == 0
+    assert complete.call_count == 3
+    assert complete.call_args.kwargs["response_format"] == {"type": "json_object"}
+    with runner.sessions() as db:
+        assert db.scalars(select(AIArticle.source_id)).all() == ["x-tibo"]
+        assert db.scalars(select(RawItem.status).order_by(RawItem.id)).all() == [
+            "processed", "skipped", "processed", "processed",
+        ]
+        snapshot = build_reset_radar_snapshot(db, NOW)
+        assert snapshot["last_confirmed_reset"]["effective_at"] == "2026-12-14T10:00:00Z"
+        assert [s["event_type"] for s in snapshot["recent_signals"]] == ["confirmed_reset", "outage"]
+
+
+def test_prefilter_never_opens_llm_and_keeps_blog_state(runner: PipelineRunner, sdk: MagicMock) -> None:
+    with runner.sessions.begin() as db:
+        db.add_all([
+            raw(REPLIES, "great work"), raw("x-tibo", "Codex update", status="failed"),
+            raw("x-openai", "ChatGPT limit reset"), raw("openai-status", "Elevated API latency"),
+            raw("openai-status", "Codex maintenance"), raw("openai-blog", "Codex reset"),
+        ])
+    assert runner.run_reset_radar().skipped == 5
+    sdk.assert_not_called()
+    with runner.sessions() as db:
+        assert all(
+            (s.event_type, s.confidence, s.classifier) == ("none", 0.0, "prefilter")
+            for s in db.scalars(select(CodexResetSignal))
+        )
+        assert db.scalars(select(RawItem.status).order_by(RawItem.id)).all() == [
+            "skipped", "failed", "pending", "skipped", "skipped", "pending",
+        ]
+        assert build_reset_radar_snapshot(db, NOW)["status"] == "quiet"
+
+
+def test_no_key_and_invalid_llm_output_can_be_retried(runner: PipelineRunner, sdk: MagicMock) -> None:
+    with runner.sessions.begin() as db:
+        db.add_all([raw(REPLIES, "5-hour limits"), raw("x-openai", "Codex reset", NOW - HOUR)])
+    key = runner.settings.llm_api_key
+    runner.settings.llm_api_key = None
+    runner.run_all(source_ids=[])
+    sdk.assert_not_called()
+    with runner.sessions() as db:
+        assert db.scalars(select(RawItem.status).order_by(RawItem.id)).all() == ["failed", "pending"]
+        assert not db.scalar(select(CodexResetSignal))
+
+    runner.settings.llm_api_key = key
+    complete = sdk.chat.completions.create
+    complete.side_effect = [verdict("hint", confidence="0.8"), verdict("hint"), verdict("none")]
+    assert runner.run_reset_radar().failed == 1
+    assert runner.run_reset_radar().skipped == 1
+    assert complete.call_count == 3
+    with runner.sessions() as db:
+        item = db.scalars(select(RawItem).where(RawItem.source_id == REPLIES)).one()
+        assert item.status == "skipped" and item.error_msg is None
+        assert db.scalars(select(CodexResetSignal.classifier)).all() == ["llm", "llm"]
+
+
+def test_cadence_dedup_and_window(runner: PipelineRunner) -> None:
+    with runner.sessions.begin() as db:
+        for days in (28, 23, 16, 7):
+            signal(db, "confirmed_reset", NOW - days * DAY)
+        signal(db, "confirmed_reset", NOW - 7 * DAY + 12 * HOUR)
+        signal(db, "confirmed_reset", NOW - 7 * DAY + 13 * HOUR)
+        result = build_reset_radar_snapshot(db, NOW)
+        prediction = result["prediction"]
+        assert prediction["sample_size"] == 4
+        assert prediction["days_since_last_reset"] == prediction["median_interval_days"] == 7
+        assert prediction["iqr_days"] == 2
+        assert prediction["window_start"] == "2026-12-13T12:00:00Z"
+        assert prediction["window_end"] == "2026-12-15T12:00:00Z"
+        assert result["status"] == "high" and result["likelihood_score"] == 0.7
+        signal(db, "hint", NOW - HOUR)
+        signal(db, "outage", NOW)
+        result = build_reset_radar_snapshot(db, NOW)
+        assert result["likelihood_score"] == 1
+        assert len(result["prediction"]["reasons_zh"]) == len(result["prediction"]["reasons_en"]) == 3
+
+
+def test_two_resets_use_effective_time_and_one_interval(runner: PipelineRunner) -> None:
+    with runner.sessions.begin() as db:
+        signal(db, "confirmed_reset", NOW - 8 * DAY)
+        signal(db, "confirmed_reset", NOW - HOUR, effective_at=NOW - 3 * DAY)
+        result = build_reset_radar_snapshot(db, NOW)
+        assert result["status"] == "elevated" and result["likelihood_score"] == 0.42
+        prediction = result["prediction"]
+        assert prediction["median_interval_days"] == 5 and prediction["iqr_days"] == 0
+        assert prediction["window_start"] == prediction["window_end"] == "2026-12-16T12:00:00Z"
+
+
+def test_announcement_overrides_recent_reset_and_expires(runner: PipelineRunner) -> None:
+    with runner.sessions.begin() as db:
+        signal(db, "confirmed_reset", NOW - 2 * HOUR)
+        signal(db, "hint", NOW - HOUR)
+        result = build_reset_radar_snapshot(db, NOW)
+        assert result["status"] == "recently_reset" and result["likelihood_score"] == 0.1
+        signal(db, "upcoming_reset", NOW - 4 * DAY, expected_window_start=NOW, expected_window_end=NOW + DAY)
+        result = build_reset_radar_snapshot(db, NOW)
+        assert result["status"] == "announced_upcoming" and result["likelihood_score"] >= 0.85
+        assert result["prediction"]["window_start"] == "2026-12-14T12:00:00Z"
+        assert result["prediction"]["window_end"] == "2026-12-15T12:00:00Z"
+        assert build_reset_radar_snapshot(db, NOW + 2 * DAY)["active_announcement"] is None
+        signal(db, "upcoming_reset", NOW)
+        assert build_reset_radar_snapshot(db, NOW + 2 * DAY)["status"] == "announced_upcoming"
+
+
+def test_hint_and_outage_count_once_even_outside_latest_eight(runner: PipelineRunner) -> None:
+    with runner.sessions.begin() as db:
+        signal(db, "outage", NOW - 48 * HOUR)
+        for hour in range(10):
+            signal(db, "hint", NOW - hour * HOUR)
+        signal(db, "none", NOW)
+        result = build_reset_radar_snapshot(db, NOW)
+        assert result["status"] == "elevated" and result["likelihood_score"] == 0.45
+        assert len(result["recent_signals"]) == 8
+        assert result["recent_signals"][0]["published_at"] == "2026-12-14T12:00:00Z"
+        assert result["recent_signals"][-1]["published_at"] == "2026-12-14T05:00:00Z"
+        assert build_reset_radar_snapshot(db, NOW + HOUR)["status"] == "low"
+        assert build_reset_radar_snapshot(db, NOW + 3 * DAY)["status"] == "quiet"
+
+
+def test_cli_export_matches_http_etag_and_skips_unchanged(
+    runner: PipelineRunner, sdk: MagicMock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(cli, "Settings", lambda: runner.settings)
+    monkeypatch.setattr(cli, "configure_logging", lambda: None)
+    with runner.sessions.begin() as db:
+        db.add(raw(REPLIES, "Weekly limit reset", datetime.now(UTC) - HOUR))
+    sdk.chat.completions.create.return_value = verdict("hint")
+    path = tmp_path / "site" / "reset-radar.json"
+    command = ["reset-radar", "--out", str(path)]
+    assert cli.main([*command, "--extract"]) == 0
+    assert json.loads(capsys.readouterr().out)["written"]
+    original = path.read_bytes()
+    mtime = path.stat().st_mtime_ns
+    result = json.loads(original)
+    assert result["schema_version"] == 1 and result["generated_at"].endswith("Z")
+    assert result["recent_signals"][0]["summary_zh"] == "每周额度重置"
+    assert result["sources_monitored"] == ["x-tibo", REPLIES, "x-openai", "openai-status"]
+    payload = {k: v for k, v in result.items() if k not in ("generated_at", "content_hash")}
+    canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    assert hashlib.sha256(canonical.encode()).hexdigest() == result["content_hash"]
+    assert cli.main(command) == 0
+    assert not json.loads(capsys.readouterr().out)["written"]
+    assert path.read_bytes() == original and path.stat().st_mtime_ns == mtime
+    with TestClient(create_app(runner.settings)) as client:
+        url = "/api/v1/codex/reset-radar"
+        first = client.get(url)
+        assert first.status_code == 200
+        assert first.json() == {**result, "generated_at": first.json()["generated_at"]}
+        etag = first.headers["ETag"]
+        assert etag == f'W/"{result["content_hash"][:20]}"'
+        cached = client.get(url, headers={"If-None-Match": etag})
+        assert cached.status_code == 304 and not cached.content and cached.headers["ETag"] == etag
+        with runner.sessions.begin() as db:
+            signal(db, "outage", datetime.now(UTC))
+        updated = client.get(url, headers={"If-None-Match": etag})
+        assert updated.status_code == 200 and updated.headers["ETag"] != etag
+        assert updated.json()["status"] == "elevated"
+    sdk.chat.completions.create.assert_called_once()
+
+
+def test_failed_atomic_replace_preserves_previous_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "reset-radar.json"
+    previous = b'{"content_hash":"old"}'
+    path.write_bytes(previous)
+
+    def failed_replace(temporary: Path, target: Path) -> None:
+        assert temporary.parent == target.parent
+        assert json.loads(temporary.read_bytes())["content_hash"] == "new"
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(Path, "replace", failed_replace)
+    with pytest.raises(PermissionError, match="locked"):
+        cli.write_reset_radar(path, {"content_hash": "new"})
+    assert path.read_bytes() == previous
+    assert list(tmp_path.iterdir()) == [path]

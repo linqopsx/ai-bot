@@ -1,4 +1,5 @@
 import logging
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -7,12 +8,13 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from ai_news_bot.config import Settings, SourceConfig, load_sources
-from ai_news_bot.db.models import AIArticle, RawItem, SourceState
+from ai_news_bot.db.models import AIArticle, CodexResetSignal, RawItem, SourceState
 from ai_news_bot.fetchers.base import BaseFetcher
 from ai_news_bot.fetchers.extractor import hash_url
 from ai_news_bot.fetchers.rss import RSSFetcher
 from ai_news_bot.fetchers.x import XFetcher
-from ai_news_bot.processor.llm_client import LLMRequestError, open_llm
+from ai_news_bot.processor.llm_client import LLMConfigurationError, LLMRequestError, open_llm
+from ai_news_bot.processor.reset_radar import PREFILTER_MISS, RADAR_SOURCES, extract_reset_fields, matches_prefilter
 from ai_news_bot.processor.summarizer import summarize_article
 
 logger = logging.getLogger(__name__)
@@ -110,8 +112,10 @@ class PipelineRunner:
 
     def run_process(self, limit: int | None = None) -> ProcessSummary:
         batch_limit = self.settings.fetch_batch_limit_per_run if limit is None else limit
+        sources = {source.id: source for source in load_sources(self.settings.sources_config_path)}
+        radar_only = [source.id for source in sources.values() if source.radar_only]
         query = (
-            select(RawItem).where(RawItem.status == "pending")
+            select(RawItem).where(RawItem.status == "pending", RawItem.source_id.not_in(radar_only))
             .order_by(RawItem.published_at.desc(), RawItem.id.desc())
             .limit(batch_limit)
         )
@@ -121,7 +125,6 @@ class PipelineRunner:
         if not items:
             return summary
 
-        sources = {source.id: source for source in load_sources(self.settings.sources_config_path)}
         with open_llm(self.settings) as llm:
             for item in items:
                 source = sources.get(item.source_id)
@@ -157,5 +160,73 @@ class PipelineRunner:
                 summary.skipped += int(status == "skipped")
         return summary
 
+    def run_reset_radar(self) -> ProcessSummary:
+        evaluated = select(CodexResetSignal.id).where(CodexResetSignal.raw_item_id == RawItem.id).exists()
+        query = (
+            select(RawItem).where(RawItem.source_id.in_(RADAR_SOURCES), ~evaluated)
+            .order_by(RawItem.published_at.desc(), RawItem.id.desc())
+        )
+        with self.sessions() as session:
+            items = list(session.scalars(query))
+        summary = ProcessSummary()
+        if not items:
+            return summary
+
+        sources = {source.id: source for source in load_sources(self.settings.sources_config_path)}
+        with ExitStack() as stack:
+            llm = None
+            for item in items:
+                source = sources.get(item.source_id)
+                # Use the author's text, not content from unrelated external links.
+                body = item.raw_summary or item.full_text or ""
+                text = f"{item.title}\n{body}".strip()
+                classifier = "prefilter"
+                fields = PREFILTER_MISS
+                if matches_prefilter(item.source_id, text):
+                    try:
+                        if llm is None:
+                            llm = stack.enter_context(open_llm(self.settings))
+                        fields = extract_reset_fields(item, text[:self.settings.max_input_chars_for_llm], llm)
+                        classifier = "llm"
+                    except (LLMConfigurationError, LLMRequestError) as exc:
+                        # Leave no verdict so a later run can retry. Shared sources own their blog status.
+                        logger.warning("Radar failed for raw item %s from %s: %s", item.id, item.source_id, exc)
+                        if source and source.radar_only:
+                            with self.sessions.begin() as session:
+                                session.execute(
+                                    update(RawItem).where(RawItem.id == item.id, ~evaluated)
+                                    .values(status="failed", error_msg=str(exc))
+                                )
+                        summary.failed += 1
+                        continue
+
+                statement = insert(CodexResetSignal).values(
+                    raw_item_id=item.id, source_id=item.source_id, source_name=source.name if source else item.source_id,
+                    source_url=item.url, published_at=item.published_at, created_at=datetime.now(UTC),
+                    classifier=classifier, excerpt=(body or item.title)[:400], **fields.model_dump(),
+                )
+                skipped = fields.event_type == "none"
+                with self.sessions.begin() as session:
+                    inserted = session.execute(
+                        statement.on_conflict_do_nothing(index_elements=[CodexResetSignal.raw_item_id])
+                    )
+                    if not inserted.rowcount:
+                        continue
+                    if source and source.radar_only:
+                        session.execute(
+                            update(RawItem).where(RawItem.id == item.id)
+                            .values(status="skipped" if skipped else "processed", error_msg=None)
+                        )
+                summary.processed += 1
+                summary.skipped += int(skipped)
+        return summary
+
     def run_all(self, source_ids: list[str] | None = None, *, due_only: bool = False) -> RunSummary:
-        return RunSummary(fetch=self.run_fetch(source_ids, due_only=due_only), process=self.run_process())
+        fetch = self.run_fetch(source_ids, due_only=due_only)
+        try:
+            process = self.run_process()
+        except LLMConfigurationError as exc:
+            logger.warning("Article processing deferred: %s", exc)
+            process = ProcessSummary()
+        self.run_reset_radar()
+        return RunSummary(fetch=fetch, process=process)

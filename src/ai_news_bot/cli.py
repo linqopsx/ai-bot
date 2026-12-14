@@ -2,6 +2,9 @@ import argparse
 import json
 from dataclasses import asdict
 from datetime import date
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from typing import Any
 from zoneinfo import ZoneInfoNotFoundError
 
 from sqlalchemy.orm import sessionmaker
@@ -12,6 +15,29 @@ from ai_news_bot.logging_config import configure_logging
 from ai_news_bot.pipeline.runner import PipelineRunner
 from ai_news_bot.processor.digest import generate_digest
 from ai_news_bot.processor.llm_client import LLMRequestError
+from ai_news_bot.processor.reset_radar import build_reset_radar_snapshot
+
+
+def write_reset_radar(path: Path, snapshot: dict[str, Any]) -> bool:
+    if path.exists():
+        try:
+            previous = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            previous = None
+        if isinstance(previous, dict) and previous.get("content_hash") == snapshot["content_hash"]:
+            return False
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stream = NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
+    temporary = Path(stream.name)
+    try:
+        with stream:
+            json.dump(snapshot, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return True
 
 
 def parse_date(value: str) -> date:
@@ -30,7 +56,10 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("init-db", help="Create SQLite tables")
     commands.add_parser("fetch", help="Fetch configured feeds")
     commands.add_parser("process", help="Summarize pending articles")
-    commands.add_parser("run", help="Fetch and then summarize")
+    commands.add_parser("run", help="Fetch, summarize and extract Codex reset signals")
+    radar_command = commands.add_parser("reset-radar", help="Build the Codex reset radar snapshot")
+    radar_command.add_argument("--extract", action="store_true", help="Classify unevaluated posts first")
+    radar_command.add_argument("--out", type=Path, help="Atomically export the snapshot if changed")
     digest_command = commands.add_parser("digest", help="Generate the daily digest")
     digest_command.add_argument("--date", type=parse_date, metavar="YYYY-MM-DD")
     commands.add_parser("serve", help="Start the FastAPI server")
@@ -57,6 +86,15 @@ def main(argv: list[str] | None = None) -> int:
                 result = asdict(runner.run_process())
             elif args.command == "run":
                 result = asdict(runner.run_all())
+            elif args.command == "reset-radar":
+                extraction = runner.run_reset_radar() if args.extract else None
+                with sessions() as db:
+                    snapshot = build_reset_radar_snapshot(db)
+                result = {key: snapshot[key] for key in ("status", "likelihood_score", "content_hash")}
+                if extraction is not None:
+                    result["extraction"] = asdict(extraction)
+                if args.out is not None:
+                    result["written"] = write_reset_radar(args.out, snapshot)
             else:
                 digest = generate_digest(settings, sessions, args.date)
                 result = None if digest is None else {
