@@ -1,9 +1,9 @@
 # AI News Bot
 
 <p align="left">
+  <a href="https://github.com/linqopsx/ai-bot/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/linqopsx/ai-bot/actions/workflows/ci.yml/badge.svg" /></a>
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" />
   <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-0.115%2B-009688?style=flat-square&logo=fastapi&logoColor=white" />
-  <img alt="SQLAlchemy 2" src="https://img.shields.io/badge/SQLAlchemy-2.0-D71F00?style=flat-square" />
   <a href="./LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" /></a>
 </p>
 
@@ -82,6 +82,26 @@ Interactive OpenAPI docs are available at `http://localhost:8000/docs`.
 - `POST /api/v1/admin/run-pipeline` — Trigger selective or full fetch/process runs
 - `POST /api/v1/admin/generate-digest` — Generate or regenerate a digest for a target date
 - `GET /api/v1/admin/sources-health` — Inspect per-source last run status, successes, and failures
+
+### Sample Response (`GET /api/v1/digests/latest`)
+
+```json
+{
+  "date": "2026-12-14",
+  "summary": "Key releases across coding agent tooling, open-weight inference, and developer workflows.",
+  "article_count": 6,
+  "articles": [
+    {
+      "id": 142,
+      "priority": "P0",
+      "category": "model-release",
+      "title": "OpenAI expands Codex for Open Source maintainer support",
+      "tags": ["codex", "open-source", "agents"],
+      "source_id": "openai-blog"
+    }
+  ]
+}
+```
 
 ---
 

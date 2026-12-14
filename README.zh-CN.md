@@ -1,6 +1,7 @@
 # AI 前沿资讯机器人
 
 <p align="left">
+  <a href="https://github.com/linqopsx/ai-bot/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/linqopsx/ai-bot/actions/workflows/ci.yml/badge.svg" /></a>
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" />
   <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-0.115%2B-009688?style=flat-square&logo=fastapi&logoColor=white" />
   <a href="./LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" /></a>
