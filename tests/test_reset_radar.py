@@ -405,3 +405,65 @@ def test_reextract_respects_retry_cap_and_does_not_starve_other_signals(
     with runner.sessions() as db:
         summaries = {s.summary_en for s in db.scalars(select(CodexResetSignal))}
         assert "Refreshed second" in summaries
+
+
+def test_distant_announcement_preserves_recent_reset_and_hint_baselines(runner: PipelineRunner) -> None:
+    # Recent reset (1h ago) + distant announcement (+5d) keeps 0.05 / 0.10 short-horizon suppression.
+    with runner.sessions.begin() as db:
+        signal(db, "confirmed_reset", NOW - 25 * HOUR)
+        signal(db, "confirmed_reset", NOW - HOUR)
+        signal(
+            db, "upcoming_reset", NOW - 30 * timedelta(minutes=1),
+            expected_window_start=NOW + 5 * DAY, expected_window_end=NOW + 6 * DAY,
+        )
+        snap = build_reset_radar_snapshot(db, NOW)
+        assert snap["status"] == "announced_upcoming"
+        assert snap["prediction"]["prob_24h"] == 0.05
+        assert snap["prediction"]["prob_48h"] == 0.1
+
+    # Recent hint + distant announcement (+5d) keeps 0.18 / 0.28 hint baseline rather than dropping to 0.
+    with runner.sessions.begin() as db:
+        db.query(CodexResetSignal).delete()
+        signal(db, "hint", NOW - 2 * HOUR)
+        signal(
+            db, "upcoming_reset", NOW - HOUR,
+            expected_window_start=NOW + 5 * DAY, expected_window_end=NOW + 6 * DAY,
+        )
+        snap2 = build_reset_radar_snapshot(db, NOW)
+        assert snap2["status"] == "announced_upcoming"
+        assert snap2["prediction"]["prob_24h"] == 0.18
+        assert snap2["prediction"]["prob_48h"] == 0.28
+
+
+def test_radar_only_non_reply_filters_foreign_author_and_reextract_prioritizes_existing(
+    runner: PipelineRunner, sdk: MagicMock,
+) -> None:
+    src = SimpleNamespace(
+        id="custom-radar", name="Custom", handle="thsottiaux",
+        include_replies=False, include_retweets=False, radar_only=True,
+    )
+    foreign = {
+        "id": "999", "text": "Codex reset", "url": "https://x.com/stranger/status/999",
+        "author": {"userName": "stranger"}, "createdAt": NOW.isoformat(),
+    }
+    assert x._parse_tweet(foreign, src, NOW) is None  # type: ignore[arg-type]
+
+    # Unevaluated new post must not starve refreshing an existing signal under limit=1 in --reextract mode.
+    with runner.sessions.begin() as db:
+        old = raw(REPLIES, "Resetting Codex weekly limits old", NOW - 5 * HOUR)
+        new = raw(REPLIES, "Resetting Codex weekly limits new", NOW - HOUR)
+        db.add_all([old, new])
+        db.flush()
+        old_id = old.id
+        db.add(CodexResetSignal(
+            raw_item_id=old_id, source_id=REPLIES, source_name="X · Tibo", source_url=old.url,
+            published_at=old.published_at, created_at=NOW - 5 * HOUR, event_type="hint",
+            scope="weekly", confidence=0.7, summary_en="stale", summary_zh="旧",
+            classifier="llm", excerpt="old",
+        ))
+    sdk.chat.completions.create.return_value = verdict("confirmed_reset", summary_en="Fresh", summary_zh="已刷新")
+    res = runner.run_reset_radar(limit=1, reextract=True)
+    assert res.processed == 1
+    with runner.sessions() as db:
+        old_sig = db.scalar(select(CodexResetSignal).where(CodexResetSignal.raw_item_id == old_id))
+        assert old_sig is not None and old_sig.summary_en == "Fresh"

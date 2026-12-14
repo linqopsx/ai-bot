@@ -2,6 +2,7 @@ import hashlib
 import json
 import math
 import re
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from statistics import median, quantiles
@@ -12,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ai_news_bot.api.schemas import ResetFields, ResetPrediction, ResetRadarContent, ResetSignal, as_utc
+from ai_news_bot.config import load_sources
 from ai_news_bot.db.models import CodexResetSignal, RawItem
 from ai_news_bot.processor.llm_client import LLMClient
 
@@ -110,7 +112,26 @@ def _noisy_or(base: float, boost: float) -> float:
     return 1.0 - (1.0 - base) * (1.0 - boost)
 
 
-def _predict(signals: list[ResetSignal], now: datetime) -> ResetRadarContent:
+def monitored_radar_sources(
+    sources_config_path: Any | None = None, *, strict: bool = False, enabled_only: bool = False,
+) -> tuple[str, ...]:
+    if sources_config_path is None:
+        return RADAR_SOURCES
+    try:
+        sources = load_sources(sources_config_path)
+    except Exception:
+        if strict:
+            raise
+        return RADAR_SOURCES
+    return tuple(dict.fromkeys([
+        *RADAR_SOURCES,
+        *(s.id for s in sources if s.radar_only and (not enabled_only or s.enabled)),
+    ]))
+
+
+def _predict(
+    signals: list[ResetSignal], now: datetime, *, sources_monitored: Sequence[str] | None = None,
+) -> ResetRadarContent:
     rounds = _reset_rounds(signals, now)
 
     last = rounds[-1] if rounds else None
@@ -163,28 +184,17 @@ def _predict(signals: list[ResetSignal], now: datetime) -> ResetRadarContent:
         base24 = _horizon_prob(prediction.days_since_last_reset, typical, 1.0)
         base48 = _horizon_prob(prediction.days_since_last_reset, typical, 2.0)
 
-    if announcement:
-        status = "announced_upcoming"
-        boost = max(0.85, announcement.confidence)
-        win_start = announcement.expected_window_start
-        hits_24h = win_start is None or win_start <= now + day
-        hits_48h = win_start is None or win_start <= now + 2 * day
-        p24 = max(base24, boost) if hits_24h else min(0.95, round(base24, 4))
-        p48 = max(base48, p24, boost, 0.92) if hits_48h else min(0.98, max(p24, round(base48, 4)))
-        prediction.window_start = announcement.expected_window_start
-        prediction.window_end = announcement.expected_window_end
-        actor_en = "Tibo" if announcement.source_id.startswith("x-tibo") else announcement.source_name
-        actor_zh = "Tibo" if announcement.source_id.startswith("x-tibo") else announcement.source_name
-        prediction.reasons_en.append(f"Upcoming reset announced by {actor_en}.")
-        prediction.reasons_zh.append(f"{actor_zh} 已预告新一轮配额重置。")
-    elif elapsed is not None and elapsed <= day:
+    # Always compute the true baseline first (including recent-reset suppression and 48h hints/outages)
+    # so distant announcements (>48h away) never distort short-horizon probabilities.
+    if elapsed is not None and elapsed <= day:
         status, p24, p48 = "recently_reset", 0.05, 0.10
-        prediction.reasons_en.append("Quota reset confirmed within the last 24h.")
-        prediction.reasons_zh.append("过去 24 小时内已完成配额重置。")
+        if not announcement:
+            prediction.reasons_en.append("Quota reset confirmed within the last 24h.")
+            prediction.reasons_zh.append("过去 24 小时内已完成配额重置。")
     else:
         p24 = base24
         p48 = base48
-        if last and typical is not None and prediction.days_since_last_reset is not None:
+        if last and typical is not None and prediction.days_since_last_reset is not None and not announcement:
             center = _reset_time(last) + timedelta(days=typical)
             prediction.window_start = center - timedelta(days=spread / 2)
             prediction.window_end = center + timedelta(days=spread / 2)
@@ -199,18 +209,20 @@ def _predict(signals: list[ResetSignal], now: datetime) -> ResetRadarContent:
         if recent_hints:
             p24 = _noisy_or(p24, 0.18)
             p48 = _noisy_or(p48, 0.28)
-            tibo_hint = any(s.source_id.startswith("x-tibo") for s in recent_hints)
-            prediction.reasons_en.append(
-                "Recent Codex quota hint from Tibo (48h)." if tibo_hint else "Recent Codex quota hint reported (48h)."
-            )
-            prediction.reasons_zh.append(
-                "近 48 小时 Tibo 提及 Codex 配额动态。" if tibo_hint else "近 48 小时有 Codex 配额相关动态。"
-            )
+            if not announcement:
+                tibo_hint = any(s.source_id.startswith("x-tibo") for s in recent_hints)
+                prediction.reasons_en.append(
+                    "Recent Codex quota hint from Tibo (48h)." if tibo_hint else "Recent Codex quota hint reported (48h)."
+                )
+                prediction.reasons_zh.append(
+                    "近 48 小时 Tibo 提及 Codex 配额动态。" if tibo_hint else "近 48 小时有 Codex 配额相关动态。"
+                )
         if any(s.event_type == "outage" for s in recent_signals_48h):
             p24 = _noisy_or(p24, 0.10)
             p48 = _noisy_or(p48, 0.15)
-            prediction.reasons_en.append("Codex service incident reported within 48h.")
-            prediction.reasons_zh.append("近 48 小时出现 Codex 服务异常。")
+            if not announcement:
+                prediction.reasons_en.append("Codex service incident reported within 48h.")
+                prediction.reasons_zh.append("近 48 小时出现 Codex 服务异常。")
         p24 = min(0.95, round(p24, 4))
         p48 = min(0.98, max(p24, round(p48, 4)))
         if p24 >= 0.35:
@@ -220,16 +232,37 @@ def _predict(signals: list[ResetSignal], now: datetime) -> ResetRadarContent:
         else:
             status = "low" if p24 > 0 else "quiet"
 
+    if announcement:
+        status = "announced_upcoming"
+        boost = max(0.85, announcement.confidence)
+        win_start = announcement.expected_window_start
+        hits_24h = win_start is None or win_start <= now + day
+        hits_48h = win_start is None or win_start <= now + 2 * day
+        if hits_24h:
+            p24 = max(p24, boost)
+        if hits_48h:
+            p48 = max(p48, p24, boost, 0.92)
+        else:
+            p48 = max(p48, p24)
+        prediction.window_start = announcement.expected_window_start
+        prediction.window_end = announcement.expected_window_end
+        actor_en = "Tibo" if announcement.source_id.startswith("x-tibo") else announcement.source_name
+        actor_zh = "Tibo" if announcement.source_id.startswith("x-tibo") else announcement.source_name
+        prediction.reasons_en.append(f"Upcoming reset announced by {actor_en}.")
+        prediction.reasons_zh.append(f"{actor_zh} 已预告新一轮配额重置。")
+
     prediction.prob_24h = round(p24, 4)
     prediction.prob_48h = round(p48, 4)
     return ResetRadarContent(
         status=status, likelihood_score=prediction.prob_24h, prediction=prediction,
         last_confirmed_reset=last, active_announcement=announcement,
-        recent_signals=signals[:8], sources_monitored=list(RADAR_SOURCES),
+        recent_signals=signals[:8], sources_monitored=list(sources_monitored or RADAR_SOURCES),
     )
 
 
-def build_reset_radar_snapshot(db: Session, now: datetime | None = None) -> dict[str, Any]:
+def build_reset_radar_snapshot(
+    db: Session, now: datetime | None = None, *, sources_monitored: Sequence[str] | None = None,
+) -> dict[str, Any]:
     now = as_utc(now or datetime.now(UTC))
     query = (
         select(CodexResetSignal)
@@ -237,7 +270,7 @@ def build_reset_radar_snapshot(db: Session, now: datetime | None = None) -> dict
         .order_by(CodexResetSignal.published_at.desc(), CodexResetSignal.id.desc())
     )
     signals = [ResetSignal.model_validate(row) for row in db.scalars(query)]
-    content = _predict(signals, now).model_dump(mode="json")
+    content = _predict(signals, now, sources_monitored=sources_monitored).model_dump(mode="json")
     canonical = json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return {
         **content,

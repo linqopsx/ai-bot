@@ -164,7 +164,7 @@ def _parse_tweet(
     explicit_handle = str(
         author_info.get("screen_name") or author_info.get("userName") or url_handle or ""
     ).strip().lstrip("@")
-    if source.include_replies and source.handle and explicit_handle and explicit_handle.casefold() != source.handle.casefold():
+    if (source.include_replies or source.radar_only) and source.handle and explicit_handle and explicit_handle.casefold() != source.handle.casefold():
         return None
     handle = explicit_handle or str(source.handle or "").strip().lstrip("@")
     author_name = str(author_info.get("name") or "").strip()

@@ -23,7 +23,7 @@ from ai_news_bot.api.schemas import (
     TagCount,
 )
 from ai_news_bot.db.models import AIArticle, DailyDigest
-from ai_news_bot.processor.reset_radar import build_reset_radar_snapshot
+from ai_news_bot.processor.reset_radar import build_reset_radar_snapshot, monitored_radar_sources
 
 router = APIRouter(tags=["public"])
 T = TypeVar("T")
@@ -41,9 +41,14 @@ def _page_items(db: Session, query: Select[tuple[T]], pagination: Pagination) ->
 
 @router.get("/codex/reset-radar", response_model=ResetRadarSnapshot, responses={304: {"description": "Not Modified"}})
 def reset_radar(
-    db: DbDep, response: Response, if_none_match: Annotated[str | None, Header()] = None,
+    db: DbDep, settings: SettingsDep, response: Response, if_none_match: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any] | Response:
-    snapshot = build_reset_radar_snapshot(db)
+    snapshot = build_reset_radar_snapshot(
+        db,
+        sources_monitored=monitored_radar_sources(
+            settings.sources_config_path, strict=False, enabled_only=True,
+        ),
+    )
     tag = f'"{snapshot["content_hash"][:20]}"'
     etag = f"W/{tag}"
     if if_none_match and any(

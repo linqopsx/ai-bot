@@ -17,7 +17,7 @@ from ai_news_bot.logging_config import configure_logging
 from ai_news_bot.pipeline.runner import PipelineRunner
 from ai_news_bot.processor.digest import generate_digest
 from ai_news_bot.processor.llm_client import LLMRequestError
-from ai_news_bot.processor.reset_radar import build_reset_radar_snapshot
+from ai_news_bot.processor.reset_radar import build_reset_radar_snapshot, monitored_radar_sources
 
 
 def write_reset_radar(path: Path, snapshot: dict[str, Any]) -> bool:
@@ -92,12 +92,24 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "run":
                 result = asdict(runner.run_all())
             elif args.command == "reset-radar":
-                extraction = (
-                    runner.run_reset_radar(reextract=args.reextract)
-                    if (args.extract or args.reextract) else None
-                )
+                extraction = None
+                if args.extract and args.reextract:
+                    fresh = runner.run_reset_radar(reextract=False)
+                    refreshed = runner.run_reset_radar(reextract=True)
+                    extraction = type(fresh)(
+                        processed=fresh.processed + refreshed.processed,
+                        skipped=fresh.skipped + refreshed.skipped,
+                        failed=fresh.failed + refreshed.failed,
+                    )
+                elif args.extract or args.reextract:
+                    extraction = runner.run_reset_radar(reextract=args.reextract)
                 with sessions() as db:
-                    snapshot = build_reset_radar_snapshot(db)
+                    snapshot = build_reset_radar_snapshot(
+                        db,
+                        sources_monitored=monitored_radar_sources(
+                            settings.sources_config_path, strict=False, enabled_only=True,
+                        ),
+                    )
                 result = {key: snapshot[key] for key in ("status", "likelihood_score", "content_hash")}
                 if extraction is not None:
                     result["extraction"] = asdict(extraction)

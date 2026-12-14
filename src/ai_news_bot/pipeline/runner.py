@@ -3,7 +3,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, literal, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -14,7 +14,12 @@ from ai_news_bot.fetchers.extractor import hash_url
 from ai_news_bot.fetchers.rss import RSSFetcher
 from ai_news_bot.fetchers.x import XFetcher
 from ai_news_bot.processor.llm_client import LLMConfigurationError, LLMRequestError, open_llm
-from ai_news_bot.processor.reset_radar import PREFILTER_MISS, RADAR_SOURCES, extract_reset_fields, matches_prefilter
+from ai_news_bot.processor.reset_radar import (
+    PREFILTER_MISS,
+    extract_reset_fields,
+    matches_prefilter,
+    monitored_radar_sources,
+)
 from ai_news_bot.processor.summarizer import summarize_article
 
 logger = logging.getLogger(__name__)
@@ -165,7 +170,7 @@ class PipelineRunner:
         self, limit: int | None = None, *, max_attempts: int = 3, reextract: bool = False,
     ) -> ProcessSummary:
         sources = {source.id: source for source in load_sources(self.settings.sources_config_path)}
-        monitored = tuple(dict.fromkeys([*RADAR_SOURCES, *(s.id for s in sources.values() if s.radar_only)]))
+        monitored = monitored_radar_sources(self.settings.sources_config_path, strict=True)
         evaluated = select(CodexResetSignal.id).where(CodexResetSignal.raw_item_id == RawItem.id).exists()
         exhausted = (
             select(CodexResetFailure.raw_item_id)
@@ -173,16 +178,16 @@ class PipelineRunner:
             .exists()
         )
         if reextract:
-            # Advance across batches by updating oldest-refreshed signals first; honor retry cap on both new and re-extracted rows.
+            # Dedicated re-extraction mode: refresh oldest existing non-none signals only so new posts and refreshes never starve each other.
             query = (
                 select(RawItem)
-                .outerjoin(CodexResetSignal, CodexResetSignal.raw_item_id == RawItem.id)
+                .join(CodexResetSignal, CodexResetSignal.raw_item_id == RawItem.id)
                 .where(
                     RawItem.source_id.in_(monitored),
                     ~exhausted,
-                    CodexResetSignal.id.is_(None) | (CodexResetSignal.event_type != "none"),
+                    CodexResetSignal.event_type != "none",
                 )
-                .order_by(CodexResetSignal.created_at.asc().nulls_first(), RawItem.published_at.desc(), RawItem.id.desc())
+                .order_by(CodexResetSignal.created_at.asc(), RawItem.published_at.desc(), RawItem.id.desc())
             )
         else:
             query = (
@@ -211,6 +216,7 @@ class PipelineRunner:
                     if config_error is not None or llm_calls >= llm_budget:
                         continue
                     llm_calls += 1
+                    attempt_started_at = datetime.now(UTC)
                     try:
                         if llm is None:
                             llm = stack.enter_context(open_llm(self.settings))
@@ -221,11 +227,22 @@ class PipelineRunner:
                         config_error = exc
                         continue
                     except LLMRequestError as exc:
-                        # Record retryable radar failure without overwriting shared blog status.
+                        # Record retryable radar failure without overwriting shared blog status or a newer concurrent verdict.
                         logger.warning("Radar failed for raw item %s from %s: %s", item.id, item.source_id, exc)
                         now_utc = datetime.now(UTC)
-                        fail_stmt = insert(CodexResetFailure).values(
-                            raw_item_id=item.id, attempts=1, last_error=str(exc), updated_at=now_utc,
+                        newer_verdict = (
+                            select(CodexResetSignal.id)
+                            .where(
+                                CodexResetSignal.raw_item_id == item.id,
+                                CodexResetSignal.created_at >= attempt_started_at,
+                            )
+                            .exists()
+                        )
+                        fail_stmt = insert(CodexResetFailure).from_select(
+                            ["raw_item_id", "attempts", "last_error", "updated_at"],
+                            select(
+                                literal(item.id), literal(1), literal(str(exc)), literal(now_utc),
+                            ).where(~newer_verdict),
                         )
                         with self.sessions.begin() as session:
                             session.execute(fail_stmt.on_conflict_do_update(
