@@ -27,7 +27,7 @@ dependencies = [
 ai-news-bot = "ai_news_bot.cli:main"
 
 [project.optional-dependencies]
-test = ["pytest>=8", "httpx2>=2,<3"]
+test = ["pytest>=8"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
