@@ -59,6 +59,15 @@ class CodexResetSignal(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class CodexResetFailure(Base):
+    __tablename__ = "codex_reset_failures"
+
+    raw_item_id: Mapped[int] = mapped_column(ForeignKey("raw_items.id"), primary_key=True)
+    attempts: Mapped[int] = mapped_column(default=1)
+    last_error: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class AIArticle(Base):
     __tablename__ = "ai_articles"
 

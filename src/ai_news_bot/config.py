@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     max_items_per_feed: int = Field(20, gt=0)
     max_input_chars_for_llm: int = Field(12000, gt=0)
     fetch_batch_limit_per_run: int = Field(50, gt=0)
+    radar_batch_limit_per_run: int = Field(20, gt=0)
     enable_scheduler: bool = True
     fetch_interval_minutes: int = Field(30, gt=0)
     digest_cron_hour: int = Field(21, ge=0, le=23)

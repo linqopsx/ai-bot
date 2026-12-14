@@ -17,7 +17,7 @@ from ai_news_bot import cli
 from ai_news_bot.api.app import create_app
 from ai_news_bot.config import Settings, load_sources
 from ai_news_bot.db.database import create_db_engine, init_db
-from ai_news_bot.db.models import AIArticle, CodexResetSignal, RawItem
+from ai_news_bot.db.models import AIArticle, CodexResetFailure, CodexResetSignal, RawItem
 from ai_news_bot.fetchers import x
 from ai_news_bot.fetchers.extractor import hash_url
 from ai_news_bot.pipeline.runner import PipelineRunner
@@ -73,13 +73,13 @@ def raw(source: str, title: str, at: datetime = NOW, status: str = "pending") ->
     )
 
 
-def signal(db: Session, event: str, at: datetime, **fields: datetime) -> None:
+def signal(db: Session, event: str, at: datetime, *, scope: str = "all", **fields: datetime) -> None:
     item = raw("openai-status" if event == "outage" else REPLIES, event, at, "processed")
     db.add(item)
     db.flush()
     db.add(CodexResetSignal(
         raw_item_id=item.id, source_id=item.source_id, source_name="Source", source_url=item.url,
-        published_at=at, event_type=event, scope="all", confidence=0.8, classifier="llm",
+        published_at=at, event_type=event, scope=scope, confidence=0.8, classifier="llm",
         summary_en=event, summary_zh="测试信号", excerpt="post", created_at=at, **fields,
     ))
 
@@ -164,11 +164,14 @@ def test_no_key_and_invalid_llm_output_can_be_retried(runner: PipelineRunner, sd
         db.add_all([raw(REPLIES, "5-hour limits"), raw("x-openai", "Codex reset", NOW - HOUR)])
     key = runner.settings.llm_api_key
     runner.settings.llm_api_key = None
-    runner.run_all(source_ids=[])
+    with pytest.raises(llm_client.LLMConfigurationError):
+        runner.run_all(source_ids=[])
     sdk.assert_not_called()
     with runner.sessions() as db:
-        assert db.scalars(select(RawItem.status).order_by(RawItem.id)).all() == ["failed", "pending"]
+        # Missing API key must propagate without burning per-item retry budgets.
+        assert db.scalars(select(RawItem.status).order_by(RawItem.id)).all() == ["pending", "pending"]
         assert not db.scalar(select(CodexResetSignal))
+        assert db.scalars(select(CodexResetFailure)).all() == []
 
     runner.settings.llm_api_key = key
     complete = sdk.chat.completions.create
@@ -180,6 +183,7 @@ def test_no_key_and_invalid_llm_output_can_be_retried(runner: PipelineRunner, sd
         item = db.scalars(select(RawItem).where(RawItem.source_id == REPLIES)).one()
         assert item.status == "skipped" and item.error_msg is None
         assert db.scalars(select(CodexResetSignal.classifier)).all() == ["llm", "llm"]
+        assert db.scalars(select(CodexResetFailure)).all() == []
 
 
 def test_cadence_dedup_and_window(runner: PipelineRunner) -> None:
@@ -195,11 +199,15 @@ def test_cadence_dedup_and_window(runner: PipelineRunner) -> None:
         assert prediction["iqr_days"] == 2
         assert prediction["window_start"] == "2026-12-13T12:00:00Z"
         assert prediction["window_end"] == "2026-12-15T12:00:00Z"
-        assert result["status"] == "high" and result["likelihood_score"] == 0.7
+        assert result["status"] == "elevated"
+        assert 0.15 <= prediction["prob_24h"] <= 0.25
+        assert prediction["prob_48h"] > prediction["prob_24h"]
         signal(db, "hint", NOW - HOUR)
         signal(db, "outage", NOW)
         result = build_reset_radar_snapshot(db, NOW)
-        assert result["likelihood_score"] == 1
+        assert result["status"] == "high"
+        assert result["likelihood_score"] == result["prediction"]["prob_24h"] >= 0.35
+        assert result["prediction"]["prob_48h"] > result["prediction"]["prob_24h"]
         assert len(result["prediction"]["reasons_zh"]) == len(result["prediction"]["reasons_en"]) == 3
 
 
@@ -208,8 +216,10 @@ def test_two_resets_use_effective_time_and_one_interval(runner: PipelineRunner) 
         signal(db, "confirmed_reset", NOW - 8 * DAY)
         signal(db, "confirmed_reset", NOW - HOUR, effective_at=NOW - 3 * DAY)
         result = build_reset_radar_snapshot(db, NOW)
-        assert result["status"] == "elevated" and result["likelihood_score"] == 0.42
+        assert result["status"] == "elevated"
         prediction = result["prediction"]
+        assert 0.15 <= prediction["prob_24h"] <= 0.25
+        assert prediction["prob_48h"] > prediction["prob_24h"]
         assert prediction["median_interval_days"] == 5 and prediction["iqr_days"] == 0
         assert prediction["window_start"] == prediction["window_end"] == "2026-12-16T12:00:00Z"
 
@@ -219,7 +229,8 @@ def test_announcement_overrides_recent_reset_and_expires(runner: PipelineRunner)
         signal(db, "confirmed_reset", NOW - 2 * HOUR)
         signal(db, "hint", NOW - HOUR)
         result = build_reset_radar_snapshot(db, NOW)
-        assert result["status"] == "recently_reset" and result["likelihood_score"] == 0.1
+        assert result["status"] == "recently_reset" and result["likelihood_score"] == 0.05
+        assert result["prediction"]["prob_48h"] == 0.10
         signal(db, "upcoming_reset", NOW - 4 * DAY, expected_window_start=NOW, expected_window_end=NOW + DAY)
         result = build_reset_radar_snapshot(db, NOW)
         assert result["status"] == "announced_upcoming" and result["likelihood_score"] >= 0.85
@@ -232,15 +243,36 @@ def test_announcement_overrides_recent_reset_and_expires(runner: PipelineRunner)
 
 def test_past_deadline_and_fulfilled_announcements_expire(runner: PipelineRunner) -> None:
     with runner.sessions.begin() as db:
-        # An announcement whose explicit deadline has passed must expire even within 72h.
+        # 1. Explicit deadline passed -> expired even within 72h.
         signal(db, "upcoming_reset", NOW - 3 * HOUR, expected_window_end=NOW - HOUR)
         assert build_reset_radar_snapshot(db, NOW)["active_announcement"] is None
-        # An undated announcement superseded by a later confirmed_reset is fulfilled.
-        signal(db, "upcoming_reset", NOW - 2 * HOUR)
+        # 2. Future start-only announcement (>72h after publication) remains active.
+        signal(db, "upcoming_reset", NOW - 4 * DAY, expected_window_start=NOW + DAY)
         assert build_reset_radar_snapshot(db, NOW)["status"] == "announced_upcoming"
-        signal(db, "confirmed_reset", NOW - HOUR)
+    with runner.sessions.begin() as db:
+        db.query(CodexResetSignal).delete()
+        # 3. Dated announcement fulfilled mid-window by compatible scope expires immediately.
+        signal(db, "upcoming_reset", NOW - 5 * HOUR, scope="plus", expected_window_start=NOW - 2 * HOUR, expected_window_end=NOW + HOUR)
+        # Incompatible scope (pro) must NOT consume the plus announcement.
+        signal(db, "confirmed_reset", NOW - HOUR, scope="pro")
+        assert build_reset_radar_snapshot(db, NOW)["status"] == "announced_upcoming"
+        # Matching scope (plus) fulfills it.
+        signal(db, "confirmed_reset", NOW - timedelta(minutes=30), scope="plus")
         assert build_reset_radar_snapshot(db, NOW)["active_announcement"] is None
         assert build_reset_radar_snapshot(db, NOW)["status"] == "recently_reset"
+    with runner.sessions.begin() as db:
+        db.query(CodexResetSignal).delete()
+        # 4. Pre-announcement confirmation must not cancel a newly published announcement,
+        # and a far-future announcement (>48h away) must not inflate 24h/48h probability.
+        signal(db, "confirmed_reset", NOW - 3 * HOUR, scope="plus")
+        signal(db, "upcoming_reset", NOW - HOUR, scope="plus", expected_window_start=NOW - 6 * HOUR, expected_window_end=NOW + 6 * HOUR)
+        assert build_reset_radar_snapshot(db, NOW)["status"] == "announced_upcoming"
+    with runner.sessions.begin() as db:
+        db.query(CodexResetSignal).delete()
+        signal(db, "upcoming_reset", NOW - 2 * HOUR, expected_window_start=NOW + 5 * DAY, expected_window_end=NOW + 6 * DAY)
+        far = build_reset_radar_snapshot(db, NOW)
+        assert far["status"] == "announced_upcoming"
+        assert far["prediction"]["prob_24h"] == 0.0 and far["prediction"]["prob_48h"] == 0.0
 
 
 def test_hint_and_outage_count_once_even_outside_latest_eight(runner: PipelineRunner) -> None:
@@ -250,11 +282,12 @@ def test_hint_and_outage_count_once_even_outside_latest_eight(runner: PipelineRu
             signal(db, "hint", NOW - hour * HOUR)
         signal(db, "none", NOW)
         result = build_reset_radar_snapshot(db, NOW)
-        assert result["status"] == "elevated" and result["likelihood_score"] == 0.45
+        assert result["status"] == "elevated" and result["likelihood_score"] == 0.262
+        assert result["prediction"]["prob_48h"] == 0.388
         assert len(result["recent_signals"]) == 8
         assert result["recent_signals"][0]["published_at"] == "2026-12-14T12:00:00Z"
         assert result["recent_signals"][-1]["published_at"] == "2026-12-14T05:00:00Z"
-        assert build_reset_radar_snapshot(db, NOW + HOUR)["status"] == "low"
+        assert build_reset_radar_snapshot(db, NOW + HOUR)["status"] == "elevated"
         assert build_reset_radar_snapshot(db, NOW + 3 * DAY)["status"] == "quiet"
 
 
@@ -315,3 +348,60 @@ def test_failed_atomic_replace_preserves_previous_file(tmp_path: Path, monkeypat
         cli.write_reset_radar(path, {"content_hash": "new"})
     assert path.read_bytes() == previous
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_imminent_announcement_beats_newer_far_future_announcement(runner: PipelineRunner) -> None:
+    with runner.sessions.begin() as db:
+        signal(
+            db, "upcoming_reset", NOW - 3 * HOUR,
+            expected_window_start=NOW + 10 * HOUR, expected_window_end=NOW + 18 * HOUR,
+        )
+        signal(
+            db, "upcoming_reset", NOW - HOUR,
+            expected_window_start=NOW + 5 * DAY, expected_window_end=NOW + 6 * DAY,
+        )
+        snap = build_reset_radar_snapshot(db, NOW)
+        assert snap["status"] == "announced_upcoming"
+        assert snap["active_announcement"]["expected_window_start"] == (NOW + 10 * HOUR).isoformat().replace("+00:00", "Z")
+        assert snap["prediction"]["prob_24h"] >= 0.85
+
+
+def test_reextract_respects_retry_cap_and_does_not_starve_other_signals(
+    runner: PipelineRunner, sdk: MagicMock,
+) -> None:
+    with runner.sessions.begin() as db:
+        bad = raw(REPLIES, "Resetting Codex weekly limits first", NOW - 3 * HOUR)
+        good = raw(REPLIES, "Resetting Codex weekly limits second", NOW - 2 * HOUR)
+        db.add_all([bad, good])
+        db.flush()
+        db.add_all([
+            CodexResetSignal(
+                raw_item_id=bad.id, source_id=REPLIES, source_name="X · Tibo", source_url=bad.url,
+                published_at=bad.published_at, created_at=NOW - 3 * HOUR, event_type="hint",
+                scope="weekly", confidence=0.7, summary_en="old bad", summary_zh="旧1",
+                classifier="llm", excerpt="old",
+            ),
+            CodexResetSignal(
+                raw_item_id=good.id, source_id=REPLIES, source_name="X · Tibo", source_url=good.url,
+                published_at=good.published_at, created_at=NOW - 2 * HOUR, event_type="hint",
+                scope="weekly", confidence=0.7, summary_en="old good", summary_zh="旧2",
+                classifier="llm", excerpt="old",
+            ),
+        ])
+
+    def flaky(**kwargs: object) -> object:
+        user_msg = kwargs["messages"][1]["content"]  # type: ignore[index]
+        if "first" in user_msg:
+            raise llm_client.LLMRequestError("timeout")
+        return verdict("confirmed_reset", summary_en="Refreshed second", summary_zh="已刷新第二条")
+
+    sdk.chat.completions.create.side_effect = flaky
+    first_try = runner.run_reset_radar(limit=1, max_attempts=2, reextract=True)
+    assert first_try.failed == 1 and first_try.processed == 0
+    second_try = runner.run_reset_radar(limit=1, max_attempts=2, reextract=True)
+    assert second_try.failed == 1 and second_try.processed == 0
+    third_try = runner.run_reset_radar(limit=1, max_attempts=2, reextract=True)
+    assert third_try.failed == 0 and third_try.processed == 1
+    with runner.sessions() as db:
+        summaries = {s.summary_en for s in db.scalars(select(CodexResetSignal))}
+        assert "Refreshed second" in summaries

@@ -32,7 +32,7 @@ def run_pipeline(
     return RunPipelineOutput(
         fetched_new=result.fetch.fetched_new,
         processed=result.process.processed,
-        failed=result.fetch.failed + result.process.failed,
+        failed=result.fetch.failed + result.process.failed + result.radar.failed,
     )
 
 

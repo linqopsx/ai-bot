@@ -1,5 +1,6 @@
 import hashlib
 import json
+import math
 import re
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
@@ -55,7 +56,9 @@ Use none for ordinary rolling limits, questions, unrelated incidents or unsuppor
 Do not attribute quoted claims to the author. Scope must be explicit or unknown.
 Resolve relative times from published_at. Use UTC ISO 8601 timestamps or null if unknown.
 Use effective_at for actual resets and expected_window_start/end for announcements.
-Summarize the evidence concisely in English and Simplified Chinese. JSON Schema:
+Write summary_en (<= 90 chars) and summary_zh (<= 45 chars) as crisp, natural product headlines stating what happened directly.
+Never use defensive meta-commentary or hedging such as "The post says", "The quoted announcement", "without specifying", "帖子称", "引用的公告称", or "但未说明".
+JSON Schema:
 """ + json.dumps(LLMResetOutput.model_json_schema())
 
 
@@ -83,21 +86,61 @@ def _reset_rounds(signals: list[ResetSignal], now: datetime) -> list[ResetSignal
     return rounds
 
 
+def _scopes_compatible(announced: str, confirmed: str) -> bool:
+    if announced in ("all", "unknown") or confirmed in ("all", "unknown"):
+        return True
+    return announced == confirmed
+
+
+WEIBULL_SHAPE = 2.0
+LN2 = math.log(2.0)
+
+
+def _horizon_prob(elapsed_days: float, median_days: float, horizon_days: float) -> float:
+    """Conditional reset probability in [t, t + h] under a Rayleigh/Weibull wear-out curve."""
+    if median_days <= 0 or horizon_days <= 0:
+        return 0.0
+    t = max(0.0, elapsed_days)
+    scale_pow_k = (median_days ** WEIBULL_SHAPE) / LN2
+    delta_hazard = ((t + horizon_days) ** WEIBULL_SHAPE - t ** WEIBULL_SHAPE) / scale_pow_k
+    return 1.0 - math.exp(-max(0.0, delta_hazard))
+
+
+def _noisy_or(base: float, boost: float) -> float:
+    return 1.0 - (1.0 - base) * (1.0 - boost)
+
+
 def _predict(signals: list[ResetSignal], now: datetime) -> ResetRadarContent:
     rounds = _reset_rounds(signals, now)
 
     last = rounds[-1] if rounds else None
 
+    def _is_fulfilled(s: ResetSignal) -> bool:
+        if s.expected_window_start is not None and s.expected_window_start > now:
+            return False
+        threshold = max(s.published_at, s.expected_window_start) if s.expected_window_start is not None else s.published_at
+        return any(
+            r.event_type == "confirmed_reset"
+            and _scopes_compatible(s.scope, r.scope)
+            and threshold <= _reset_time(r) <= now
+            for r in signals
+        )
+
     def _is_active_announcement(s: ResetSignal) -> bool:
-        if s.event_type != "upcoming_reset":
+        if s.event_type != "upcoming_reset" or _is_fulfilled(s):
             return False
         if s.expected_window_end is not None:
             return s.expected_window_end >= now
-        if s.published_at < now - timedelta(hours=72):
-            return False
-        return last is None or _reset_time(last) < s.published_at
+        if s.expected_window_start is not None:
+            return s.expected_window_start >= now - timedelta(hours=72)
+        return s.published_at >= now - timedelta(hours=72)
 
-    announcement = next((s for s in signals if _is_active_announcement(s)), None)
+    active_announcements = [s for s in signals if _is_active_announcement(s)]
+    announcement = min(
+        active_announcements,
+        key=lambda s: (s.expected_window_start or s.expected_window_end or now, -s.published_at.timestamp()),
+        default=None,
+    )
     prediction = ResetPrediction(sample_size=len(rounds))
     day = timedelta(days=1)
     elapsed = now - _reset_time(last) if last else None
@@ -114,50 +157,73 @@ def _predict(signals: list[ResetSignal], now: datetime) -> ResetRadarContent:
         prediction.median_interval_days = round(typical, 4)
         prediction.iqr_days = round(spread, 4)
 
+    base24 = 0.0
+    base48 = 0.0
+    if last and typical is not None and prediction.days_since_last_reset is not None:
+        base24 = _horizon_prob(prediction.days_since_last_reset, typical, 1.0)
+        base48 = _horizon_prob(prediction.days_since_last_reset, typical, 2.0)
+
     if announcement:
         status = "announced_upcoming"
-        score = max(0.85, announcement.confidence)
+        boost = max(0.85, announcement.confidence)
+        win_start = announcement.expected_window_start
+        hits_24h = win_start is None or win_start <= now + day
+        hits_48h = win_start is None or win_start <= now + 2 * day
+        p24 = max(base24, boost) if hits_24h else min(0.95, round(base24, 4))
+        p48 = max(base48, p24, boost, 0.92) if hits_48h else min(0.98, max(p24, round(base48, 4)))
         prediction.window_start = announcement.expected_window_start
         prediction.window_end = announcement.expected_window_end
-        prediction.reasons_en.append("A reset has been announced. The announcement takes priority.")
-        prediction.reasons_zh.append("已有重置预告，优先采用公告时间窗。")
+        actor_en = "Tibo" if announcement.source_id.startswith("x-tibo") else announcement.source_name
+        actor_zh = "Tibo" if announcement.source_id.startswith("x-tibo") else announcement.source_name
+        prediction.reasons_en.append(f"Upcoming reset announced by {actor_en}.")
+        prediction.reasons_zh.append(f"{actor_zh} 已预告新一轮配额重置。")
     elif elapsed is not None and elapsed <= day:
-        status, score = "recently_reset", 0.1
-        prediction.reasons_en.append("A reset was confirmed within 24 hours. Another is less likely.")
-        prediction.reasons_zh.append("过去 24 小时内已确认重置，短期内再次重置的可能性较低。")
+        status, p24, p48 = "recently_reset", 0.05, 0.10
+        prediction.reasons_en.append("Quota reset confirmed within the last 24h.")
+        prediction.reasons_zh.append("过去 24 小时内已完成配额重置。")
     else:
-        score = 0.0
+        p24 = base24
+        p48 = base48
         if last and typical is not None and prediction.days_since_last_reset is not None:
-            # At the historical median the cadence alone reaches the high threshold.
-            score = round(0.70 * min(1.0, prediction.days_since_last_reset / typical), 4)
             center = _reset_time(last) + timedelta(days=typical)
             prediction.window_start = center - timedelta(days=spread / 2)
             prediction.window_end = center + timedelta(days=spread / 2)
             prediction.reasons_en.append(
-                f"Cadence +{score:g}: 0.70 × elapsed days / median ({typical:.2f} days), capped at 0.70."
+                f"{prediction.days_since_last_reset:g}d elapsed in a ~{typical:.1f}d typical reset cycle."
             )
             prediction.reasons_zh.append(
-                f"历史节奏 +{score:g}，按 0.70 × 已过天数 / 中位间隔（{typical:.2f} 天），上限 0.70。"
+                f"距上次重置已过 {prediction.days_since_last_reset:g} 天（历史中位周期约 {typical:.1f} 天）。"
             )
-        recent = {s.event_type for s in signals if s.published_at >= now - timedelta(hours=48)}
-        if "hint" in recent:
-            score += 0.25
-            prediction.reasons_en.append("Reset hint in the last 48 hours (+0.25).")
-            prediction.reasons_zh.append("过去 48 小时内有重置暗示（+0.25）。")
-        if "outage" in recent:
-            score += 0.20
-            prediction.reasons_en.append("Codex incident in the last 48 hours (+0.20).")
-            prediction.reasons_zh.append("过去 48 小时内有 Codex 服务故障（+0.20）。")
-        score = min(1.0, round(score, 4))
-        if score >= 0.70:
+        recent_signals_48h = [s for s in signals if s.published_at >= now - timedelta(hours=48)]
+        recent_hints = [s for s in recent_signals_48h if s.event_type == "hint"]
+        if recent_hints:
+            p24 = _noisy_or(p24, 0.18)
+            p48 = _noisy_or(p48, 0.28)
+            tibo_hint = any(s.source_id.startswith("x-tibo") for s in recent_hints)
+            prediction.reasons_en.append(
+                "Recent Codex quota hint from Tibo (48h)." if tibo_hint else "Recent Codex quota hint reported (48h)."
+            )
+            prediction.reasons_zh.append(
+                "近 48 小时 Tibo 提及 Codex 配额动态。" if tibo_hint else "近 48 小时有 Codex 配额相关动态。"
+            )
+        if any(s.event_type == "outage" for s in recent_signals_48h):
+            p24 = _noisy_or(p24, 0.10)
+            p48 = _noisy_or(p48, 0.15)
+            prediction.reasons_en.append("Codex service incident reported within 48h.")
+            prediction.reasons_zh.append("近 48 小时出现 Codex 服务异常。")
+        p24 = min(0.95, round(p24, 4))
+        p48 = min(0.98, max(p24, round(p48, 4)))
+        if p24 >= 0.35:
             status = "high"
-        elif score >= 0.40:
+        elif p24 >= 0.15:
             status = "elevated"
         else:
-            status = "low" if score else "quiet"
+            status = "low" if p24 > 0 else "quiet"
 
+    prediction.prob_24h = round(p24, 4)
+    prediction.prob_48h = round(p48, 4)
     return ResetRadarContent(
-        status=status, likelihood_score=score, prediction=prediction,
+        status=status, likelihood_score=prediction.prob_24h, prediction=prediction,
         last_confirmed_reset=last, active_announcement=announcement,
         recent_signals=signals[:8], sources_monitored=list(RADAR_SOURCES),
     )

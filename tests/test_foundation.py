@@ -35,7 +35,7 @@ def test_database(tmp_path: Path) -> None:
     init_db(engine)
     init_db(engine)
     assert set(inspect(engine).get_table_names()) == {
-        "sources_state", "raw_items", "ai_articles", "daily_digests", "codex_reset_signals",
+        "sources_state", "raw_items", "ai_articles", "daily_digests", "codex_reset_signals", "codex_reset_failures",
     }
     engine.dispose()
     with engine.connect() as conn:

@@ -155,15 +155,21 @@ def _parse_tweet(
     author_info = tweet.get("author") or tweet.get("user_info") or {}
     if not isinstance(author_info, dict):
         author_info = {}
-    handle = str(
-        author_info.get("screen_name") or author_info.get("userName") or source.handle or ""
+    url = str(tweet.get("url") or "").strip()
+    url_handle = ""
+    if url:
+        parts_url = [seg for seg in urlsplit(url).path.split("/") if seg]
+        if len(parts_url) >= 3 and parts_url[1].lower() == "status" and parts_url[0].lower() != "i":
+            url_handle = parts_url[0].lstrip("@")
+    explicit_handle = str(
+        author_info.get("screen_name") or author_info.get("userName") or url_handle or ""
     ).strip().lstrip("@")
-    if source.radar_only and source.handle and handle.casefold() != source.handle.casefold():
+    if source.include_replies and source.handle and explicit_handle and explicit_handle.casefold() != source.handle.casefold():
         return None
+    handle = explicit_handle or str(source.handle or "").strip().lstrip("@")
     author_name = str(author_info.get("name") or "").strip()
     author = f"{author_name} (@{handle})" if author_name and handle else (f"@{handle}" if handle else None)
 
-    url = str(tweet.get("url") or "").strip()
     if not url:
         url = f"https://x.com/{handle}/status/{tweet_id}"
 

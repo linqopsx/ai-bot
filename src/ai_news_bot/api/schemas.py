@@ -111,6 +111,8 @@ class ResetSignal(ResetFields):
 class ResetPrediction(BaseModel):
     window_start: UtcDateTime | None = None
     window_end: UtcDateTime | None = None
+    prob_24h: float | None = Field(default=None, ge=0, le=1)
+    prob_48h: float | None = Field(default=None, ge=0, le=1)
     median_interval_days: float | None = None
     iqr_days: float | None = None
     days_since_last_reset: float | None = None

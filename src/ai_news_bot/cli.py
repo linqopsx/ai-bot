@@ -1,5 +1,7 @@
 import argparse
 import json
+import os
+import stat
 from dataclasses import asdict
 from datetime import date
 from pathlib import Path
@@ -28,12 +30,14 @@ def write_reset_radar(path: Path, snapshot: dict[str, Any]) -> bool:
             return False
 
     path.parent.mkdir(parents=True, exist_ok=True)
+    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644
     stream = NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
     temporary = Path(stream.name)
     try:
         with stream:
             json.dump(snapshot, stream, ensure_ascii=False, indent=2)
             stream.write("\n")
+        os.chmod(temporary, mode)
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -59,6 +63,7 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("run", help="Fetch, summarize and extract Codex reset signals")
     radar_command = commands.add_parser("reset-radar", help="Build the Codex reset radar snapshot")
     radar_command.add_argument("--extract", action="store_true", help="Classify unevaluated posts first")
+    radar_command.add_argument("--reextract", action="store_true", help="Re-classify existing non-none signals with the latest prompt/model")
     radar_command.add_argument("--out", type=Path, help="Atomically export the snapshot if changed")
     digest_command = commands.add_parser("digest", help="Generate the daily digest")
     digest_command.add_argument("--date", type=parse_date, metavar="YYYY-MM-DD")
@@ -87,7 +92,10 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "run":
                 result = asdict(runner.run_all())
             elif args.command == "reset-radar":
-                extraction = runner.run_reset_radar() if args.extract else None
+                extraction = (
+                    runner.run_reset_radar(reextract=args.reextract)
+                    if (args.extract or args.reextract) else None
+                )
                 with sessions() as db:
                     snapshot = build_reset_radar_snapshot(db)
                 result = {key: snapshot[key] for key in ("status", "likelihood_score", "content_hash")}
